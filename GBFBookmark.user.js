@@ -17,7 +17,7 @@
   const PREVIOUS_DATA_KEY = 'gbf-panel-v16-data';
   const DATA_KEY = 'gbf-panel-v17-data';
   const STATE_KEY = 'gbf-panel-v16-state';
-  const PANEL_W = 150;
+  const MIN_PANEL_WIDTH = 120, MAX_PANEL_WIDTH = 300;
   const IDLE_THIN = 13;
   const DOCK_SNAP = 6;
   const EDGES = ['left', 'right', 'top', 'bottom'];
@@ -25,7 +25,7 @@
   const DEFAULT_TAB_NAMES = { main: '主', raid: '副本' };
   const INTERFACE_OPTIONS = { hideLeftToolbar: '隱藏左工具欄', hideRightToolbar: '隱藏右工具欄' };
   const DIALOG_CONTROLS = 'input:not([disabled]),button:not([disabled]),[tabindex="0"]';
-  const sharedDefaults = { opacity: 100, idleSec: 5, idleMode: false, keymapEnabled: false, pinned: false,
+  const sharedDefaults = { panelWidth: 150, opacity: 100, idleSec: 5, idleMode: false, keymapEnabled: false, pinned: false,
     hideLeftToolbar: false, hideRightToolbar: false };
   const state = { x: 50, y: 120, activeList: 'raid', dockEdge: null, collapsed: false, ...sharedDefaults };
   let data = {
@@ -41,7 +41,7 @@
   let storageBlocked = false, dataSnapshot = null, dialogSnapshot = null;
   let dialogReturnFocus = null;
   let toolbarObserver = null;
-  let lastWidth = PANEL_W, lastHeight = 0;
+  let lastWidth = state.panelWidth, lastHeight = 0;
 
   function clearNotice(scope) {
     const notice = document.getElementById('gbf-notice');
@@ -149,6 +149,7 @@
     const options = { ...sharedDefaults };
     for (const key of ['idleMode', 'keymapEnabled', 'pinned', ...Object.keys(INTERFACE_OPTIONS)]) options[key] = value[key] === true;
     if (Number.isFinite(value.opacity)) options.opacity = clampValue(value.opacity, 10, 100);
+    if (Number.isFinite(value.panelWidth)) options.panelWidth = clampValue(Math.round(value.panelWidth), MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
     if (Number.isFinite(value.idleSec)) options.idleSec = clampValue(value.idleSec, 1, 15);
     return options;
   }
@@ -163,7 +164,7 @@
     const toolbarChanged = Object.keys(INTERFACE_OPTIONS).some(key => state[key] !== options[key]);
     const modeChanged = state.idleMode !== options.idleMode;
     const restartIdle = modeChanged || state.idleSec !== options.idleSec;
-    const refresh = state.pinned !== options.pinned || state.opacity !== options.opacity;
+    const refresh = state.pinned !== options.pinned || state.opacity !== options.opacity || state.panelWidth !== options.panelWidth;
     Object.assign(state, options);
     for (const key of Object.keys(INTERFACE_OPTIONS)) {
       const input = document.getElementById('gbf-' + key);
@@ -171,6 +172,7 @@
     }
     if (toolbarChanged) applyToolbarVisibility();
     if (settingsOpen) {
+      panel.querySelector('#gbf-width').value = panel.querySelector('#gbf-width-value').textContent = state.panelWidth;
       panel.querySelector('#op').value = panel.querySelector('#opv').textContent = state.opacity;
       panel.querySelector('#idle').value = panel.querySelector('#iv').textContent = state.idleSec;
       panel.querySelector('#keymap-enabled').checked = state.keymapEnabled;
@@ -267,11 +269,13 @@
     if (!panel) return;
     const shell = panel.querySelector('.panel-shell');
     const rect = shell.getBoundingClientRect();
-    const scale = rect.width / PANEL_W || 1;
+    const scale = rect.width / shell.offsetWidth || 1;
     const cw = document.documentElement.clientWidth, ch = document.documentElement.clientHeight;
+    const panelWidth = Math.min(state.panelWidth, Math.max(1, Math.floor(cw / scale)));
+    shell.style.width = panelWidth + 'px';
     shell.style.maxHeight = Math.max(1, ch / scale) + 'px';
     const height = shell.getBoundingClientRect().height;
-    const width = PANEL_W * scale;
+    const width = panelWidth * scale;
     lastWidth = width; lastHeight = height;
     if (!drag?.moved) {
       state.x = clampValue(state.x, 0, Math.max(0, cw - width));
@@ -286,7 +290,7 @@
     let x = state.x, y = state.y;
     if (collapsed && state.dockEdge === 'right') x = Math.max(0, cw - IDLE_THIN * scale);
     if (collapsed && state.dockEdge === 'bottom') y = Math.max(0, ch - IDLE_THIN * scale);
-    panel.style.width = (collapsed && vertical ? IDLE_THIN : PANEL_W) + 'px';
+    panel.style.width = (collapsed && vertical ? IDLE_THIN : panelWidth) + 'px';
     panel.style.height = (collapsed && !vertical ? IDLE_THIN : height / scale) + 'px';
     panel.style.transform = 'none';
     panel.style.left = '0px'; panel.style.top = '0px';
@@ -1118,6 +1122,8 @@
     box.innerHTML = `
       <div class="item add-action" id="gbf-add-separator">＋ 新增分割線</div>
       <div class="settings-controls">
+      <div class="row">面板寬度 <span id="gbf-width-value">${state.panelWidth}</span>px
+        <input id="gbf-width" aria-label="面板寬度" type="range" min="${MIN_PANEL_WIDTH}" max="${MAX_PANEL_WIDTH}" value="${state.panelWidth}"></div>
       <div class="row">透明度 <span id="opv">${state.opacity}</span>
         <input id="op" type="range" min="10" max="100" value="${state.opacity}"></div>
       <div class="row">待機 <span id="iv">${state.idleSec}</span>s
@@ -1133,6 +1139,26 @@
     const addSeparator = box.querySelector('#gbf-add-separator');
     makeAction(addSeparator);
     addSeparator.onclick = () => showSeparatorDialog();
+    const widthSlider = box.querySelector('#gbf-width');
+    widthSlider.oninput = () => { if (!saveState({ panelWidth: +widthSlider.value })) widthSlider.value = state.panelWidth; };
+    // Keep the original track while resizing, especially when the panel grows to the left.
+    widthSlider.onpointerdown = event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      widthSlider.focus({ preventScroll: true });
+      widthSlider.setPointerCapture(event.pointerId);
+      const rect = widthSlider.getBoundingClientRect();
+      const radius = Math.min(rect.height / 2, rect.width / 4);
+      const update = e => {
+        if (e.pointerId !== event.pointerId || !(e.buttons & 1)) return;
+        const fraction = clampValue((e.clientX - rect.left - radius) / (rect.width - 2 * radius), 0, 1);
+        const panelWidth = Math.round(MIN_PANEL_WIDTH + fraction * (MAX_PANEL_WIDTH - MIN_PANEL_WIDTH));
+        if (panelWidth !== state.panelWidth) saveState({ panelWidth });
+      };
+      widthSlider.onpointermove = update;
+      widthSlider.onlostpointercapture = () => { widthSlider.onpointermove = null; };
+      update(event);
+    };
     box.querySelector('#op').oninput = ({ target }) => { if (!saveState({ opacity: +target.value })) target.value = state.opacity; };
     box.querySelector('#idle').oninput = ({ target }) => { if (!saveState({ idleSec: +target.value })) target.value = state.idleSec; };
     box.querySelector('#op').setAttribute('aria-label', '透明度');
@@ -1268,8 +1294,8 @@
   function style() {
     const s = document.createElement('style');
     s.textContent = `
-#gbf-panel{position:fixed;left:0;top:0;width:${PANEL_W}px;visibility:hidden;background:#1e1e1e;color:#fff;font:12px Arial,sans-serif;z-index:999999;border-radius:6px;box-shadow:0 6px 18px #0005;overflow:hidden;touch-action:none;box-sizing:border-box;}
-#gbf-panel .panel-shell{width:${PANEL_W}px;display:flex;flex-direction:column;box-sizing:border-box;}
+#gbf-panel{position:fixed;left:0;top:0;width:${state.panelWidth}px;visibility:hidden;background:#1e1e1e;color:#fff;font:12px Arial,sans-serif;z-index:999999;border-radius:6px;box-shadow:0 6px 18px #0005;overflow:hidden;touch-action:none;box-sizing:border-box;}
+#gbf-panel .panel-shell{width:${state.panelWidth}px;display:flex;flex-direction:column;box-sizing:border-box;}
 #gbf-panel .panel-header{display:flex;flex:none;background:#333;border-radius:0 0 4px 4px;overflow:hidden;}
 #gbf-panel .title{flex:1;min-width:0;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#333;padding:6px;text-align:center;cursor:grab;border-radius:0 0 4px 4px;font-weight:bold;user-select:none;}
 #gbf-panel .title.idle-mode-on{color:#00bfff;background:linear-gradient(135deg,#333,#004466);}
@@ -1304,6 +1330,7 @@
 #gbf-panel .settings:empty{display:none;}
 #gbf-panel .row{margin:6px 0;font-size:11px;}
 #gbf-panel .row input[type=range]{width:100%;margin-top:3px;}
+#gbf-panel #gbf-width{touch-action:none;}
 #gbf-panel .keymap-toggle{display:flex;align-items:center;gap:6px;}
 #gbf-panel .keymap-toggle input{margin:0;}
 #gbf-panel .settings-button{width:100%;margin-top:4px;padding:5px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font:inherit;}
