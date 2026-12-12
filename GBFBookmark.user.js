@@ -24,9 +24,9 @@
   const DEFAULT_TAB_NAMES = { main: '主', raid: '副本' };
   const INTERFACE_OPTIONS = { hideLeftToolbar: '隱藏左工具欄', hideRightToolbar: '隱藏右工具欄' };
   const DIALOG_CONTROLS = 'input:not([disabled]),button:not([disabled]),[tabindex="0"]';
-  const state = { x: 50, y: 120, activeList: 'raid', dockEdge: null,
-    opacity: 100, idleSec: 5, idleMode: false, keymapEnabled: false, collapsed: false, pinned: false,
+  const sharedDefaults = { opacity: 100, idleSec: 5, idleMode: false, keymapEnabled: false, pinned: false,
     hideLeftToolbar: false, hideRightToolbar: false };
+  const state = { x: 50, y: 120, activeList: 'raid', dockEdge: null, collapsed: false, ...sharedDefaults };
   let data = {
     panelTitle: DEFAULT_PANEL_TITLE,
     tabNames: { ...DEFAULT_TAB_NAMES },
@@ -99,9 +99,7 @@
     for (const key of ['x', 'y']) if (Number.isFinite(value[key])) state[key] = value[key];
     if (value.activeList === 'main' || value.activeList === 'raid') state.activeList = value.activeList;
     state.dockEdge = value.docked === false ? null : EDGES.includes(value.dockEdge) ? value.dockEdge : null;
-    for (const key of ['idleMode', 'keymapEnabled', 'pinned', ...Object.keys(INTERFACE_OPTIONS)]) if (typeof value[key] === 'boolean') state[key] = value[key];
-    if (Number.isFinite(value.opacity)) state.opacity = clampValue(value.opacity, 10, 100);
-    if (Number.isFinite(value.idleSec)) state.idleSec = clampValue(value.idleSec, 1, 15);
+    Object.assign(state, sharedValues(value));
     state.collapsed = value.collapsed === true && state.idleMode && !!state.dockEdge;
   }
 
@@ -133,34 +131,54 @@
     return value;
   }
 
-  function interfaceValues(value) {
-    return { hideLeftToolbar: value.hideLeftToolbar === true, hideRightToolbar: value.hideRightToolbar === true };
+  function sharedValues(value) {
+    const options = { ...sharedDefaults };
+    for (const key of ['idleMode', 'keymapEnabled', 'pinned', ...Object.keys(INTERFACE_OPTIONS)]) options[key] = value[key] === true;
+    if (Number.isFinite(value.opacity)) options.opacity = clampValue(value.opacity, 10, 100);
+    if (Number.isFinite(value.idleSec)) options.idleSec = clampValue(value.idleSec, 1, 15);
+    return options;
   }
 
-  function syncInterfaceSettings(value) {
-    const options = interfaceValues(value);
-    const changed = Object.keys(options).some(key => state[key] !== options[key]);
+  function keymapStatus() {
+    return state.keymapEnabled ? '按鍵映射已啟用' : '按鍵映射尚未啟用；可在右鍵標題的設定中開啟。';
+  }
+
+  function syncSettings(value) {
+    const options = sharedValues(value);
+    if (Object.keys(options).every(key => state[key] === options[key])) return;
+    const toolbarChanged = Object.keys(INTERFACE_OPTIONS).some(key => state[key] !== options[key]);
+    const modeChanged = state.idleMode !== options.idleMode;
+    const restartIdle = modeChanged || state.idleSec !== options.idleSec;
+    const refresh = state.pinned !== options.pinned || state.opacity !== options.opacity;
     Object.assign(state, options);
-    for (const key of Object.keys(options)) {
+    for (const key of Object.keys(INTERFACE_OPTIONS)) {
       const input = document.getElementById('gbf-' + key);
       if (input) input.checked = state[key];
     }
-    if (changed) applyToolbarVisibility();
+    if (toolbarChanged) applyToolbarVisibility();
+    if (settingsOpen) {
+      panel.querySelector('#op').value = panel.querySelector('#opv').textContent = state.opacity;
+      panel.querySelector('#idle').value = panel.querySelector('#iv').textContent = state.idleSec;
+      panel.querySelector('#keymap-enabled').checked = state.keymapEnabled;
+    }
+    const status = document.getElementById('gbf-keymap-status');
+    if (status) status.textContent = keymapStatus();
+    if (modeChanged) {
+      state.collapsed = false;
+      wake();
+    } else if (refresh) layout();
+    if (restartIdle) startIdleTimer(true);
   }
 
-  function saveState(interfaceChange = null) {
+  function saveState(change, scope = 'state') {
     if (storageBlocked) return notify('資料讀取失敗，暫時無法保存。原始資料未被覆蓋。');
-    const scope = interfaceChange ? 'interface' : 'state';
     let next;
     try {
-      const latest = readStoredState();
-      // Only these shared switches are merged; other panel settings retain their existing behavior.
-      next = interfaceChange ? { ...state, ...latest, ...interfaceValues(latest), ...interfaceChange } :
-        { ...state, ...interfaceValues(latest) };
+      next = { ...readStoredState(), ...change };
       localStorage.setItem(STATE_KEY, JSON.stringify(next));
     } catch (error) { return notify('設定保存失敗：' + error.message, scope); }
     clearNotice(scope);
-    syncInterfaceSettings(next);
+    syncSettings(next);
     return true;
   }
 
@@ -183,7 +201,7 @@
     window.addEventListener('storage', event => {
       if (event.storageArea !== localStorage || ![DATA_KEY, STATE_KEY, null].includes(event.key)) return;
       try {
-        if (event.key === STATE_KEY || event.key === null) syncInterfaceSettings(readStoredState());
+        if (event.key === STATE_KEY || event.key === null) syncSettings(readStoredState());
         if (event.key === STATE_KEY) return;
         const raw = localStorage.getItem(DATA_KEY);
         if (raw === null) throw new Error('書籤資料已被移除，請重新載入');
@@ -256,7 +274,7 @@
     shell.inert = collapsed;
     shell.setAttribute('aria-hidden', String(collapsed));
     // Persist what is visible, including temporary hover/focus expansion.
-    if (state.collapsed !== collapsed) { state.collapsed = collapsed; saveState(); }
+    if (state.collapsed !== collapsed) { state.collapsed = collapsed; saveState({ collapsed }); }
   }
 
   function scheduleLayout() {
@@ -299,8 +317,7 @@
   }
   function wake() { clearIdleTimer(); idleActive = false; layout(); }
   function toggleIdleMode() {
-    state.idleMode = !state.idleMode;
-    wake(); saveState(); startIdleTimer();
+    saveState({ idleMode: !state.idleMode, collapsed: false });
   }
 
   /* ─── render ────────────────────────────────────── */
@@ -346,7 +363,7 @@
       tab.setAttribute('aria-pressed', String(tab.dataset.tab === state.activeList));
       tab.onclick = () => {
         if (Date.now() < suppressClickUntil) return;
-        state.activeList = tab.dataset.tab; saveState(); render(el);
+        state.activeList = tab.dataset.tab; saveState({ activeList: state.activeList }); render(el);
       };
     });
     layout();
@@ -492,7 +509,7 @@
         </div>
         <div style="margin-bottom:12px;">
           <div style="margin-bottom:4px;color:#aaa;font-size:11px;">按鍵映射</div>
-          <div id="gbf-keymap-status" style="max-width:300px;margin-bottom:6px;font-size:11px;color:#aaa;">${state.keymapEnabled ? '按鍵映射已啟用' : '按鍵映射尚未啟用；可在右鍵標題的設定中開啟。'}</div>
+          <div id="gbf-keymap-status" style="max-width:300px;margin-bottom:6px;font-size:11px;color:#aaa;">${keymapStatus()}</div>
           <input id="gbf-d-key" type="text" value="${esc(bindingLabel(keymap))}" readonly
             placeholder="點擊後按鍵"
             style="width:74px;height:30px;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
@@ -736,7 +753,7 @@
       row.innerHTML = `<span>${label}</span><span class="gbf-switch"><input type="checkbox" role="switch" id="gbf-${key}"><span class="gbf-switch-track" aria-hidden="true"></span></span>`;
       const input = row.querySelector('input');
       input.checked = state[key];
-      input.onchange = () => { if (!saveState({ [key]: input.checked })) input.checked = state[key]; };
+        input.onchange = () => { if (!saveState({ [key]: input.checked }, 'interface')) input.checked = state[key]; };
       box.appendChild(row);
     }
     const close = document.createElement('button');
@@ -762,12 +779,12 @@
       </label>
       <button type="button" class="settings-button" id="gbf-interface-settings">界面設置</button>
       <button type="button" class="settings-button" id="gbf-custom-title">自定義標題</button>`;
-    box.querySelector('#op').oninput   = () => { state.opacity = +box.querySelector('#op').value;   box.querySelector('#opv').textContent=state.opacity;   layout(); saveState(); };
-    box.querySelector('#idle').oninput = () => { state.idleSec = +box.querySelector('#idle').value; box.querySelector('#iv').textContent=state.idleSec; saveState(); startIdleTimer(true); };
+    box.querySelector('#op').oninput = ({ target }) => { if (!saveState({ opacity: +target.value })) target.value = state.opacity; };
+    box.querySelector('#idle').oninput = ({ target }) => { if (!saveState({ idleSec: +target.value })) target.value = state.idleSec; };
     box.querySelector('#op').setAttribute('aria-label', '透明度');
     box.querySelector('#idle').setAttribute('aria-label', '待機秒數');
     layout();
-    box.querySelector('#keymap-enabled').onchange = () => { state.keymapEnabled = box.querySelector('#keymap-enabled').checked; saveState(); };
+    box.querySelector('#keymap-enabled').onchange = ({ target }) => { if (!saveState({ keymapEnabled: target.checked })) target.checked = state.keymapEnabled; };
     const interfaceButton = box.querySelector('#gbf-interface-settings');
     interfaceButton.onclick = () => showInterfaceSettings(interfaceButton);
     const titleButton = box.querySelector('#gbf-custom-title');
@@ -811,8 +828,7 @@
     pin.addEventListener('click', () => {
       if (Date.now() < suppressClickUntil) return;
       endDrag();
-      state.pinned = !state.pinned;
-      layout(); saveState(); startIdleTimer();
+      saveState({ pinned: !state.pinned }); startIdleTimer();
     });
     function endDrag() {
       if (!drag) return;
@@ -825,7 +841,7 @@
       document.body.style.userSelect = completed.userSelect;
       hovering = pageActive() && el.matches(':hover');
       layout();
-      if (completed.moved) saveState();
+      if (completed.moved) saveState({ x: state.x, y: state.y, dockEdge: state.dockEdge });
       startIdleTimer();
     }
     el.addEventListener('pointerdown', event => {
@@ -840,7 +856,7 @@
     });
     window.addEventListener('pointermove', event => {
       if (!drag || event.pointerId !== drag.id) return;
-      if (!(event.buttons & 1)) { endDrag(); return; }
+      if (state.pinned || !(event.buttons & 1)) { endDrag(); return; }
       const dx = event.clientX - drag.px, dy = event.clientY - drag.py;
       if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
       if (!drag.moved) { drag.moved = true; el.setPointerCapture(event.pointerId); document.body.style.userSelect = 'none'; }
