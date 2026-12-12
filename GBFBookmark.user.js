@@ -781,11 +781,23 @@
     box.querySelector('input').focus();
   }
 
+  let scrollBeforeSettings = 0, positionBeforeSettings = null;
   function toggleSettings(el) {
     wake();
+    const content = el.querySelector('.panel-content');
     const box = el.querySelector('.settings');
     settingsOpen = !settingsOpen;
-    if (!settingsOpen) { box.replaceChildren(); layout(); startIdleTimer(); return; }
+    if (!settingsOpen) {
+      box.replaceChildren();
+      if (positionBeforeSettings) Object.assign(state, positionBeforeSettings);
+      positionBeforeSettings = null;
+      layout();
+      content.scrollTop = scrollBeforeSettings;
+      startIdleTimer();
+      return;
+    }
+    scrollBeforeSettings = content.scrollTop;
+    positionBeforeSettings = { x: state.x, y: state.y };
     box.innerHTML = `
       <div class="row">透明度 <span id="opv">${state.opacity}</span>
         <input id="op" type="range" min="10" max="100" value="${state.opacity}"></div>
@@ -802,6 +814,10 @@
     box.querySelector('#op').setAttribute('aria-label', '透明度');
     box.querySelector('#idle').setAttribute('aria-label', '待機秒數');
     layout();
+    if (content.scrollHeight > content.clientHeight) {
+      // Start at the first control when the settings alone exceed the viewport.
+      content.scrollTop = content.scrollHeight - Math.max(content.clientHeight, box.offsetHeight);
+    }
     box.querySelector('#keymap-enabled').onchange = ({ target }) => { if (!saveState({ keymapEnabled: target.checked })) target.checked = state.keymapEnabled; };
     const interfaceButton = box.querySelector('#gbf-interface-settings');
     interfaceButton.onclick = () => showInterfaceSettings(interfaceButton);
@@ -852,6 +868,7 @@
       if (!drag) return;
       const completed = drag; drag = null;
       if (completed.moved) {
+        positionBeforeSettings = null;
         suppressClickUntil = Date.now() + 250;
         dockAfterDrag();
       }
@@ -900,7 +917,7 @@
     el.addEventListener('focusin', () => { if (pageActive()) clearIdleTimer(); layout(); });
     el.addEventListener('focusout', () => { requestAnimationFrame(() => { layout(); startIdleTimer(); }); });
     title.addEventListener('click', () => { if (Date.now() >= suppressClickUntil) toggleIdleMode(); });
-    title.addEventListener('contextmenu', event => { event.preventDefault(); wake(); toggleSettings(el); });
+    title.addEventListener('contextmenu', event => { event.preventDefault(); toggleSettings(el); });
     window.addEventListener('resize', scheduleLayout);
   }
 
