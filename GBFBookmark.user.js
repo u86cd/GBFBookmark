@@ -93,11 +93,15 @@
       if (!result.tabNames[list] || (!legacy && !Array.isArray(value[list]))) throw new Error('標籤資料格式錯誤');
       result[list] = [];
       if (!Array.isArray(value[list])) continue;
-      result[list] = value[list].filter(item => item && typeof item === 'object' &&
-        typeof item.name === 'string' && typeof item.url === 'string').map(item => ({
-          name: item.name, url: item.url, keymap: typeof item.keymap === 'string' ? item.keymap : '',
-          ...bookmarkColor(item.backgroundColor)
-        }));
+      for (const item of value[list]) {
+        if (typeof item?.name !== 'string') continue;
+        if (item.type === 'separator') {
+          result[list].push({ type: 'separator', name: item.name.trim() });
+        } else if (typeof item.url === 'string') {
+          result[list].push({ name: item.name, url: item.url, keymap: typeof item.keymap === 'string' ? item.keymap : '',
+            ...bookmarkColor(item.backgroundColor) });
+        }
+      }
     }
     return result;
   }
@@ -201,6 +205,7 @@
       if (localStorage.getItem(DATA_KEY) !== expected) {
         if (action === 'tabs') return notify(TAB_CONFLICT, 'data');
         if (action === 'sort') return notify(SORT_CONFLICT, 'data');
+        if (action === 'deleteSeparator') return notify('其他分頁已修改清單，未執行刪除。請重新選擇分割線。', 'data');
         return notify(action === 'delete' ? '其他分頁已修改書籤，未執行刪除。請關閉後重新選擇書籤。' :
           '其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
       }
@@ -213,7 +218,8 @@
       render(panel);
       return true;
     } catch (error) {
-      const message = { tabs: '標籤保存失敗：', sort: '書籤排序保存失敗：', delete: '刪除書籤失敗：', edit: '書籤保存失敗，輸入已保留：' };
+      const message = { tabs: '標籤保存失敗：', sort: '書籤排序保存失敗：', delete: '刪除書籤失敗：', edit: '書籤保存失敗，輸入已保留：',
+        separator: '分割線保存失敗，輸入已保留：', deleteSeparator: '刪除分割線失敗：' };
       return notify(message[action] + error.message, 'data');
     }
   }
@@ -412,7 +418,7 @@
       s.preview = document.createElement('div');
       s.preview.id = 'gbf-sort-preview';
       s.preview.setAttribute('aria-hidden', 'true');
-      s.preview.textContent = s.list === 'tabOrder' ? data.tabNames[data.tabOrder[s.row.dataset.i]] : s.row.textContent;
+      s.preview.textContent = s.list === 'tabOrder' ? data.tabNames[data.tabOrder[s.row.dataset.i]] : s.row.textContent || '分割線';
       if (s.list !== 'tabOrder') applyBookmarkColor(s.preview, data[s.list][s.row.dataset.i].backgroundColor);
       s.preview.style.width = s.row.offsetWidth + 'px';
       document.documentElement.appendChild(s.preview);
@@ -479,8 +485,21 @@
     list.forEach((item, i) => {
       const dom = document.createElement('div');
       dom.className = 'item'; dom.dataset.i = i;
-      applyBookmarkColor(dom, item.backgroundColor);
       dom.innerHTML = SORT_HANDLE;
+      dom.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, i, el); });
+      box.appendChild(dom);
+      if (item.type === 'separator') {
+        dom.classList.add('separator');
+        dom.setAttribute('role', 'separator');
+        dom.setAttribute('aria-label', item.name || '分割線');
+        dom.tabIndex = 0;
+        const label = document.createElement('span');
+        label.className = 'separator-label';
+        label.textContent = item.name;
+        dom.appendChild(label);
+        return;
+      }
+      applyBookmarkColor(dom, item.backgroundColor);
       dom.appendChild(document.createTextNode(item.name));
       if (item.keymap) {
         const tag = document.createElement('span'); tag.className = 'km-tag'; tag.textContent = bindingLabel(item.keymap);
@@ -494,11 +513,9 @@
         if (sorting || (event.detail && handlePress) || event.target.closest('.sort-handle')) return;
         if (Date.now() >= suppressClickUntil) navigate(item);
       });
-      dom.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, i, el); });
-      box.appendChild(dom);
     });
     const add = document.createElement('div');
-    add.className = 'item add-btn'; add.textContent = '＋ 新增書籤'; makeAction(add);
+    add.className = 'item add-btn add-action'; add.textContent = '＋ 新增書籤'; makeAction(add);
     add.onclick = () => { if (Date.now() >= suppressClickUntil) showAddDialog(el); };
     box.appendChild(add);
     const tabs = el.querySelector('.tabs');
@@ -562,10 +579,13 @@
   /* ─── dialogs ───────────────────────────────────── */
   function showDeleteDialog(listName, idx, expected, returnFocus) {
     const original = data;
-    const overlay = createDialog('刪除書籤', returnFocus);
+    const item = original[listName][idx];
+    const separator = item.type === 'separator';
+    const label = separator && !item.name ? '這條分割線' : '「' + item.name + '」';
+    const overlay = createDialog(separator ? '刪除分割線' : '刪除書籤', returnFocus);
     overlay.setAttribute('aria-describedby', 'gbf-delete-message');
     overlay.firstElementChild.insertAdjacentHTML('beforeend', `
-      <div id="gbf-delete-message" style="max-width:320px;overflow-wrap:anywhere">確定要刪除「${esc(original[listName][idx].name)}」嗎？<br>此操作無法復原。</div>
+      <div id="gbf-delete-message" style="max-width:320px;overflow-wrap:anywhere">確定要刪除${esc(label)}嗎？<br>此操作無法復原。</div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
         <button type="button" id="gbf-d-cancel" class="gbf-dialog-close" style="margin:0">取消</button>
         <button type="button" id="gbf-d-delete" class="gbf-dialog-close" style="margin:0;background:#b32626;border-color:#b32626">刪除</button>
@@ -575,7 +595,7 @@
     overlay.querySelector('#gbf-d-delete').onclick = () => {
       const next = structuredClone(original);
       next[listName].splice(idx, 1);
-      if (saveData(next, expected, 'delete')) removeDialog();
+      if (saveData(next, expected, separator ? 'deleteSeparator' : 'delete')) removeDialog();
     };
     cancel.focus();
   }
@@ -612,9 +632,24 @@
       } });
   }
 
+  function showSeparatorDialog(idx = -1) {
+    const list = state.activeList, expected = dataSnapshot;
+    showDialog({ title: idx < 0 ? '新增分割線' : '編輯分割線', name: data[list][idx]?.name ?? '',
+      nameOnly: true, nameLabel: '名稱', emptyHint: '留空只顯示一條細線',
+      onConfirm(name) {
+        if (!data[list]) return notify(TAB_CONFLICT, 'data');
+        const next = structuredClone(data);
+        const separator = { type: 'separator', name };
+        if (idx < 0) next[list].push(separator);
+        else next[list][idx] = separator;
+        return saveData(next, expected, 'separator');
+      } });
+  }
+
   function showEditDialog(idx, panelEl) {
     const listName = state.activeList, item = data[listName][idx], expected = dataSnapshot;
     if (!item) return;
+    if (item.type === 'separator') return showSeparatorDialog(idx);
     showDialog({ title: '編輯書籤', ...item,
       onConfirm(name, url, keymap, backgroundColor) {
         if (!data[listName]) return notify(TAB_CONFLICT, 'data');
@@ -1021,7 +1056,9 @@
       cancel.onclick = showList;
       const input = box.querySelector('input');
       if (deleting) {
-        box.querySelector('.tab-warning').textContent = `確定要刪除「${data.tabNames[id]}」及其中的 ${data[id].length} 個書籤嗎？此操作無法復原。`;
+        const separators = data[id].filter(item => item.type === 'separator').length;
+        const count = `${data[id].length - separators} 個書籤` + (separators ? `和 ${separators} 條分割線` : '');
+        box.querySelector('.tab-warning').textContent = `確定要刪除「${data.tabNames[id]}」及其中的 ${count}嗎？此操作無法復原。`;
         cancel.focus();
       } else {
         input.value = id ? data.tabNames[id] : '';
@@ -1079,6 +1116,8 @@
     scrollBeforeSettings = content.scrollTop;
     positionBeforeSettings = { x: state.x, y: state.y };
     box.innerHTML = `
+      <div class="item add-action" id="gbf-add-separator">＋ 新增分割線</div>
+      <div class="settings-controls">
       <div class="row">透明度 <span id="opv">${state.opacity}</span>
         <input id="op" type="range" min="10" max="100" value="${state.opacity}"></div>
       <div class="row">待機 <span id="iv">${state.idleSec}</span>s
@@ -1089,7 +1128,11 @@
       </label>
       <button type="button" class="settings-button" id="gbf-interface-settings">界面設置</button>
       <button type="button" class="settings-button" id="gbf-manage-tabs">管理標籤</button>
-      <button type="button" class="settings-button" id="gbf-custom-title">自定義標題</button>`;
+      <button type="button" class="settings-button" id="gbf-custom-title">自定義標題</button>
+      </div>`;
+    const addSeparator = box.querySelector('#gbf-add-separator');
+    makeAction(addSeparator);
+    addSeparator.onclick = () => showSeparatorDialog();
     box.querySelector('#op').oninput = ({ target }) => { if (!saveState({ opacity: +target.value })) target.value = state.opacity; };
     box.querySelector('#idle').oninput = ({ target }) => { if (!saveState({ idleSec: +target.value })) target.value = state.idleSec; };
     box.querySelector('#op').setAttribute('aria-label', '透明度');
@@ -1248,9 +1291,16 @@
 #gbf-panel .item[data-colored]:hover{box-shadow:inset 0 0 0 1px currentColor;}
 #gbf-panel .item[data-colored] .km-tag,#gbf-panel .item[data-colored] .sort-handle{color:inherit;opacity:1;}
 #gbf-panel .item[data-colored] .sort-handle:hover{background:#0002;box-shadow:inset 0 0 0 1px currentColor;}
-#gbf-panel .add-btn{background:#2a4a2a;color:#8f8;}
-#gbf-panel .add-btn:hover{background:#3a5a3a;}
-#gbf-panel .settings{background:#222;padding:6px;}
+#gbf-panel .add-action{background:#2a4a2a;color:#8f8;border-bottom:none;}
+#gbf-panel .add-action:hover{background:#3a5a3a;}
+#gbf-panel .item.separator{background:transparent;cursor:default;padding:2px 12px;border:0;color:#ccc;font-size:11px;}
+#gbf-panel .separator:focus-visible{outline:2px solid #00bfff;outline-offset:-2px;}
+#gbf-panel .separator-label{display:flex;align-items:center;min-height:10px;min-width:0;}
+#gbf-panel .separator-label:not(:empty){gap:5px;}
+#gbf-panel .separator-label::before,#gbf-panel .separator-label::after{content:"";flex:1 0 8px;height:1px;background:#555;}
+#gbf-panel .separator:has(.separator-label:empty){padding-top:0;}
+#gbf-panel .separator-label:empty{min-height:8px;}
+#gbf-panel .settings-controls{background:#222;padding:6px;}
 #gbf-panel .settings:empty{display:none;}
 #gbf-panel .row{margin:6px 0;font-size:11px;}
 #gbf-panel .row input[type=range]{width:100%;margin-top:3px;}
