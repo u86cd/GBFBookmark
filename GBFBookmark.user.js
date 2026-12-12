@@ -182,10 +182,12 @@
     return true;
   }
 
-  function saveData(next, expected) {
+  function saveData(next, expected, deleting = false) {
     if (storageBlocked) return notify('資料讀取失敗，暫時無法保存。原始資料未被覆蓋。');
     try {
-      if (localStorage.getItem(DATA_KEY) !== expected) return notify('其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
+      if (localStorage.getItem(DATA_KEY) !== expected) return notify(deleting ?
+        '其他分頁已修改書籤，未執行刪除。請關閉後重新選擇書籤。' :
+        '其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
       const raw = JSON.stringify(next);
       // ponytail: simultaneous edits are last-write-wins; transactional storage if collaborative editing is needed.
       localStorage.setItem(DATA_KEY, raw);
@@ -194,7 +196,7 @@
       clearNotice('data');
       render(panel);
       return true;
-    } catch (error) { return notify('書籤保存失敗，輸入已保留：' + error.message, 'data'); }
+    } catch (error) { return notify((deleting ? '刪除書籤失敗：' : '書籤保存失敗，輸入已保留：') + error.message, 'data'); }
   }
 
   function bindStorage() {
@@ -394,12 +396,8 @@
     if (tabName) menu.querySelector('#ctx-rename').onclick = () => { removeCtxMenu(); showRenameDialog(tabName, returnTarget); };
     else {
       menu.querySelector('#ctx-edit').onclick = () => { removeCtxMenu(); showEditDialog(idx, panelEl); };
-      menu.querySelector('#ctx-del').onclick  = () => {
-        removeCtxMenu();
-        const next = structuredClone(data);
-        next[listName].splice(idx, 1);
-        saveData(next, expected);
-      };
+      const bookmark = e.currentTarget;
+      menu.querySelector('#ctx-del').onclick = () => { removeCtxMenu(); showDeleteDialog(listName, idx, expected, bookmark); };
     }
     menu.querySelectorAll('.ctx-item').forEach(makeAction);
     menu.querySelector('.ctx-item').focus();
@@ -409,6 +407,26 @@
   function removeCtxMenu() { document.getElementById('gbf-ctx')?.remove(); if (panel) startIdleTimer(); }
 
   /* ─── dialogs ───────────────────────────────────── */
+  function showDeleteDialog(listName, idx, expected, returnFocus) {
+    const original = data;
+    const overlay = createDialog('刪除書籤', returnFocus);
+    overlay.setAttribute('aria-describedby', 'gbf-delete-message');
+    overlay.firstElementChild.insertAdjacentHTML('beforeend', `
+      <div id="gbf-delete-message" style="max-width:320px;overflow-wrap:anywhere">確定要刪除「${esc(original[listName][idx].name)}」嗎？<br>此操作無法復原。</div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+        <button type="button" id="gbf-d-cancel" class="gbf-dialog-close" style="margin:0">取消</button>
+        <button type="button" id="gbf-d-delete" class="gbf-dialog-close" style="margin:0;background:#b32626;border-color:#b32626">刪除</button>
+      </div>`);
+    const cancel = overlay.querySelector('#gbf-d-cancel');
+    cancel.onclick = removeDialog;
+    overlay.querySelector('#gbf-d-delete').onclick = () => {
+      const next = structuredClone(original);
+      next[listName].splice(idx, 1);
+      if (saveData(next, expected, true)) removeDialog();
+    };
+    cancel.focus();
+  }
+
   function validateKeymap(keymap, listName, index = -1) {
     if (!keymap) return true;
     for (const list of ['main', 'raid']) {
