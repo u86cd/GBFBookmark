@@ -95,7 +95,8 @@
       if (!Array.isArray(value[list])) continue;
       result[list] = value[list].filter(item => item && typeof item === 'object' &&
         typeof item.name === 'string' && typeof item.url === 'string').map(item => ({
-          name: item.name, url: item.url, keymap: typeof item.keymap === 'string' ? item.keymap : ''
+          name: item.name, url: item.url, keymap: typeof item.keymap === 'string' ? item.keymap : '',
+          ...bookmarkColor(item.backgroundColor)
         }));
     }
     return result;
@@ -412,6 +413,7 @@
       s.preview.id = 'gbf-sort-preview';
       s.preview.setAttribute('aria-hidden', 'true');
       s.preview.textContent = s.list === 'tabOrder' ? data.tabNames[data.tabOrder[s.row.dataset.i]] : s.row.textContent;
+      if (s.list !== 'tabOrder') applyBookmarkColor(s.preview, data[s.list][s.row.dataset.i].backgroundColor);
       s.preview.style.width = s.row.offsetWidth + 'px';
       document.documentElement.appendChild(s.preview);
       s.row.classList.add('sorting');
@@ -438,6 +440,23 @@
   }
 
   /* ─── render ────────────────────────────────────── */
+  function bookmarkColor(value) {
+    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? { backgroundColor: value.toLowerCase() } : {};
+  }
+
+  function applyBookmarkColor(el, color) {
+    if (!color) return;
+    const [r, g, b] = color.slice(1).match(/../g).map(hex => {
+      const c = parseInt(hex, 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    // Choose whichever of black and white has the higher contrast ratio.
+    const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    el.style.backgroundColor = color;
+    el.style.color = (luminance + 0.05) ** 2 > 0.0525 ? '#000' : '#fff';
+    el.dataset.colored = '';
+  }
+
   function makeAction(el) {
     el.tabIndex = 0;
     el.setAttribute('role', 'button');
@@ -460,6 +479,7 @@
     list.forEach((item, i) => {
       const dom = document.createElement('div');
       dom.className = 'item'; dom.dataset.i = i;
+      applyBookmarkColor(dom, item.backgroundColor);
       dom.innerHTML = SORT_HANDLE;
       dom.appendChild(document.createTextNode(item.name));
       if (item.keymap) {
@@ -595,21 +615,21 @@
   function showEditDialog(idx, panelEl) {
     const listName = state.activeList, item = data[listName][idx], expected = dataSnapshot;
     if (!item) return;
-    showDialog({ title: '編輯書籤', name: item.name, url: item.url, keymap: item.keymap,
-      onConfirm(name, url, keymap) {
+    showDialog({ title: '編輯書籤', ...item,
+      onConfirm(name, url, keymap, backgroundColor) {
         if (!data[listName]) return notify(TAB_CONFLICT, 'data');
         if (!validateKeymap(keymap, listName, idx)) return false;
-        const next = structuredClone(data); next[listName][idx] = { name, url, keymap };
+        const next = structuredClone(data); next[listName][idx] = { name, url, keymap, ...bookmarkColor(backgroundColor) };
         return saveData(next, expected);
       } });
   }
   function showAddDialog(panelEl) {
     const listName = state.activeList, expected = dataSnapshot;
     showDialog({ title: '新增書籤', name: document.title || '', url: location.hash || location.href,
-      onConfirm(name, url, keymap) {
+      onConfirm(name, url, keymap, backgroundColor) {
         if (!data[listName]) return notify(TAB_CONFLICT, 'data');
         if (!validateKeymap(keymap, listName)) return false;
-        const next = structuredClone(data); next[listName].push({ name, url, keymap });
+        const next = structuredClone(data); next[listName].push({ name, url, keymap, ...bookmarkColor(backgroundColor) });
         return saveData(next, expected);
       } });
   }
@@ -641,7 +661,7 @@
     return overlay;
   }
 
-  function showDialog({ title, name, url = '', keymap = '', onConfirm, nameOnly = false, returnFocus,
+  function showDialog({ title, name, url = '', keymap = '', backgroundColor = '', onConfirm, nameOnly = false, returnFocus,
     nameLabel = nameOnly ? '標籤名' : '名稱', emptyHint = '留空恢復預設名稱' }) {
     let awaitingKey = false, capturedMouse = false;
     const overlay = createDialog(title, returnFocus, () => !awaitingKey);
@@ -683,6 +703,37 @@
     const ui = overlay.querySelector('#gbf-d-url');
     const ki = overlay.querySelector('#gbf-d-key');
     const kc = overlay.querySelector('#gbf-d-key-clear');
+    if (!nameOnly) {
+      const colors = { 紅色: '#a83c49', 橙色: '#ea9042', 黃色: '#edce52', 綠色: '#287953', 藍色: '#3064ac', 紫色: '#8054a8' };
+      const group = document.createElement('div');
+      group.className = 'gbf-colors';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', '書籤背景色');
+      group.innerHTML = `<div>書籤背景色</div>
+        <label><input type="color" id="gbf-d-color" aria-label="自訂背景色">自訂</label>
+        <button type="button" id="gbf-d-reset-color">恢復預設</button>`;
+      const picker = group.querySelector('input');
+      const reset = group.querySelector('button');
+      for (const [label, value] of Object.entries(colors)) {
+        const swatch = document.createElement('button');
+        swatch.type = 'button';
+        swatch.title = label;
+        swatch.setAttribute('aria-label', label);
+        swatch.value = value;
+        applyBookmarkColor(swatch, value);
+        swatch.onclick = () => selectColor(value);
+        group.insertBefore(swatch, picker.parentElement);
+      }
+      function selectColor(value) {
+        backgroundColor = value;
+        picker.value = value || '#555555';
+        for (const button of group.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.value === value));
+      }
+      picker.oninput = () => selectColor(picker.value);
+      reset.onclick = () => selectColor('');
+      selectColor(backgroundColor);
+      ui.parentElement.after(group);
+    }
     let keyValue = keymap || '';
     overlay.querySelector('#gbf-d-fill').onclick   = () => { ni.value = document.title||''; ui.value = location.hash||location.href; };
     ki.onclick = () => {
@@ -724,7 +775,7 @@
       if (nameOnly) { if (onConfirm(n)) removeDialog(); return; }
       if (!n || !u) return notify('請填寫名稱和網址。', 'input');
       if (!safeURL(u)) return notify('僅支援 HTTP(S)、相對網址或 # 遊戲路徑。', 'input');
-      if (onConfirm(n, u, keyValue.trim())) removeDialog();
+      if (onConfirm(n, u, keyValue.trim(), backgroundColor)) removeDialog();
     };
     if (nameOnly) {
       ui.parentElement.remove(); ki.parentElement.remove();
@@ -1194,6 +1245,9 @@
 #gbf-panel .item{display:block;width:100%;box-sizing:border-box;background:#555;margin:0;padding:6px;text-align:center;cursor:pointer;border-radius:0;border-bottom:2px solid #1e1e1e;transition:background .2s;}
 #gbf-panel .item:last-child{border-bottom:none;}
 #gbf-panel .item:hover{background:#666;}
+#gbf-panel .item[data-colored]:hover{box-shadow:inset 0 0 0 1px currentColor;}
+#gbf-panel .item[data-colored] .km-tag,#gbf-panel .item[data-colored] .sort-handle{color:inherit;opacity:1;}
+#gbf-panel .item[data-colored] .sort-handle:hover{background:#0002;box-shadow:inset 0 0 0 1px currentColor;}
 #gbf-panel .add-btn{background:#2a4a2a;color:#8f8;}
 #gbf-panel .add-btn:hover{background:#3a5a3a;}
 #gbf-panel .settings{background:#222;padding:6px;}
@@ -1240,6 +1294,14 @@
 #gbf-dialog-overlay .gbf-switch input:focus-visible+.gbf-switch-track{outline:2px solid #00bfff;outline-offset:3px;}
 #gbf-dialog-overlay .gbf-dialog-close{display:block;margin:14px 0 0 auto;padding:5px 12px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font:inherit;}
 #gbf-dialog-overlay .gbf-dialog-close:focus-visible{outline:2px solid #00bfff;outline-offset:2px;}
+#gbf-dialog-overlay .gbf-colors{display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:300px;margin-bottom:12px;font-size:11px;color:#aaa;}
+#gbf-dialog-overlay .gbf-colors>div{width:100%;}
+#gbf-dialog-overlay .gbf-colors :is(button,input){width:22px;height:22px;border:1px solid #ffffff50;border-radius:4px;box-sizing:border-box;padding:0;cursor:pointer;}
+#gbf-dialog-overlay .gbf-colors [data-colored][aria-pressed=true]::after{content:'✓';font-weight:bold;}
+#gbf-dialog-overlay .gbf-colors label{display:flex;align-items:center;gap:4px;cursor:pointer;color:#eee;}
+#gbf-dialog-overlay #gbf-d-reset-color{width:auto;padding:0 6px;background:#333;color:#eee;font:inherit;}
+#gbf-dialog-overlay #gbf-d-reset-color[aria-pressed=true]{border-color:#00bfff;color:#00bfff;}
+#gbf-dialog-overlay .gbf-colors :is(button,input):focus-visible{outline:2px solid #00bfff;outline-offset:2px;}
 #gbf-dialog-overlay .gbf-tab-manager{width:350px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;}
 #gbf-dialog-overlay .tab-list{overflow:auto;max-height:55vh;}
 #gbf-dialog-overlay .tab-list>div{display:grid;grid-template-columns:24px 1fr auto auto;gap:6px;align-items:center;position:relative;padding:6px 4px;background:#393939;border-bottom:2px solid #2a2a2a;}
