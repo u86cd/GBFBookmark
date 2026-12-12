@@ -182,12 +182,15 @@
     return true;
   }
 
-  function saveData(next, expected, deleting = false) {
+  const SORT_CONFLICT = '其他分頁已修改書籤，已取消排序。請重新拖曳。';
+  function saveData(next, expected, action = 'edit') {
     if (storageBlocked) return notify('資料讀取失敗，暫時無法保存。原始資料未被覆蓋。');
     try {
-      if (localStorage.getItem(DATA_KEY) !== expected) return notify(deleting ?
-        '其他分頁已修改書籤，未執行刪除。請關閉後重新選擇書籤。' :
-        '其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
+      if (localStorage.getItem(DATA_KEY) !== expected) {
+        if (action === 'sort') return notify(SORT_CONFLICT, 'data');
+        return notify(action === 'delete' ? '其他分頁已修改書籤，未執行刪除。請關閉後重新選擇書籤。' :
+          '其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
+      }
       const raw = JSON.stringify(next);
       // ponytail: simultaneous edits are last-write-wins; transactional storage if collaborative editing is needed.
       localStorage.setItem(DATA_KEY, raw);
@@ -196,7 +199,10 @@
       clearNotice('data');
       render(panel);
       return true;
-    } catch (error) { return notify((deleting ? '刪除書籤失敗：' : '書籤保存失敗，輸入已保留：') + error.message, 'data'); }
+    } catch (error) {
+      const message = { sort: '書籤排序保存失敗：', delete: '刪除書籤失敗：', edit: '書籤保存失敗，輸入已保留：' };
+      return notify(message[action] + error.message, 'data');
+    }
   }
 
   function bindStorage() {
@@ -206,6 +212,11 @@
         if (event.key === STATE_KEY || event.key === null) syncSettings(readStoredState());
         if (event.key === STATE_KEY) return;
         const raw = localStorage.getItem(DATA_KEY);
+        if (sorting && raw !== sorting.expected) {
+          cancelSort();
+          notify(SORT_CONFLICT, 'data');
+        }
+        if (raw === dataSnapshot && raw !== null) return;
         if (raw === null) throw new Error('書籤資料已被移除，請重新載入');
         data = normalizeData(JSON.parse(raw));
         dataSnapshot = raw;
@@ -322,6 +333,85 @@
     saveState({ idleMode: !state.idleMode, collapsed: false });
   }
 
+  /* ─── bookmark sorting ──────────────────────────── */
+  let sorting = null;
+
+  function cancelSort() {
+    if (!sorting) return;
+    const { id, row, preview, marker, frame } = sorting;
+    sorting = null;
+    cancelAnimationFrame(frame);
+    marker?.removeAttribute('data-insert');
+    row.classList.remove('sorting');
+    preview?.remove();
+    panel.removeAttribute('data-sorting');
+    if (panel.hasPointerCapture(id)) panel.releasePointerCapture(id);
+  }
+
+  function sortTarget(x, y) {
+    const row = document.elementFromPoint(x, y)?.closest('#gbf-panel .menu .item[data-i]');
+    if (!row) return null;
+    const rect = row.getBoundingClientRect();
+    return { row, after: y >= rect.top + rect.height / 2 };
+  }
+
+  function updateSort() {
+    const s = sorting;
+    const { x, y, content, preview } = s;
+    const view = content.getBoundingClientRect();
+    const scale = view.width / content.offsetWidth || 1;
+    preview.style.transform = `translate(${x / scale + 10}px,${y / scale + 8}px)`;
+    const target = sortTarget(x, y);
+    s.marker?.removeAttribute('data-insert');
+    s.marker = target?.row;
+    if (!target) return;
+    target.row.dataset.insert = target.after ? 'after' : 'before';
+
+    const menu = s.row.parentElement;
+    const first = menu.firstElementChild.getBoundingClientRect();
+    const last = menu.lastElementChild.previousElementSibling.getBoundingClientRect();
+    let step = 0;
+    if (y < view.top + 28 && first.top < view.top) step = Math.max(-8, (first.top - view.top) / scale);
+    if (y > view.bottom - 28 && last.bottom > view.bottom) step = Math.min(8, (last.bottom - view.bottom) / scale);
+    if (Math.abs(step) >= 0.5) {
+      s.frame = requestAnimationFrame(() => { content.scrollTop += step; updateSort(); });
+    }
+  }
+
+  function moveSort(event) {
+    const s = sorting;
+    if (!(event.buttons & 1)) return cancelSort();
+    if (!s.preview) {
+      if (Math.hypot(event.clientX - s.x, event.clientY - s.y) <= 6) return;
+      s.preview = document.createElement('div');
+      s.preview.id = 'gbf-sort-preview';
+      s.preview.setAttribute('aria-hidden', 'true');
+      s.preview.textContent = s.row.textContent;
+      s.preview.style.width = s.row.offsetWidth + 'px';
+      document.documentElement.appendChild(s.preview);
+      s.row.classList.add('sorting');
+      panel.dataset.sorting = '';
+    }
+    s.x = event.clientX; s.y = event.clientY;
+    cancelAnimationFrame(s.frame);
+    updateSort();
+  }
+
+  function finishSort(event) {
+    const { row, preview, list, expected } = sorting;
+    const target = preview && sortTarget(event.clientX, event.clientY);
+    cancelSort();
+    if (!target) return;
+    const from = Number(row.dataset.i);
+    let to = Number(target.row.dataset.i) + Number(target.after);
+    if (to > from) to--;
+    if (from === to) return;
+    const next = structuredClone(data);
+    const [item] = next[list].splice(from, 1);
+    next[list].splice(to, 0, item);
+    saveData(next, expected, 'sort');
+  }
+
   /* ─── render ────────────────────────────────────── */
   function makeAction(el) {
     el.tabIndex = 0;
@@ -334,6 +424,7 @@
   }
 
   function render(el) {
+    cancelSort();
     const title = el.querySelector('.title');
     title.textContent = data.panelTitle;
     title.title = data.panelTitle;
@@ -343,13 +434,24 @@
     list.forEach((item, i) => {
       const dom = document.createElement('div');
       dom.className = 'item'; dom.dataset.i = i;
+      dom.innerHTML = '<span class="sort-handle" title="拖曳排序" aria-hidden="true">' +
+        '<svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">' +
+        '<circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/>' +
+        '<circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/>' +
+        '<circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg></span>';
       dom.appendChild(document.createTextNode(item.name));
       if (item.keymap) {
         const tag = document.createElement('span'); tag.className = 'km-tag'; tag.textContent = bindingLabel(item.keymap);
         dom.append(' ', tag);
       }
       makeAction(dom);
-      dom.addEventListener('click', () => { if (Date.now() >= suppressClickUntil) navigate(item); });
+      // After Escape the browser can send the handle's click to its parent row.
+      let handlePress = false;
+      dom.addEventListener('pointerdown', event => { handlePress = !!event.target.closest('.sort-handle'); });
+      dom.addEventListener('click', event => {
+        if (sorting || (event.detail && handlePress) || event.target.closest('.sort-handle')) return;
+        if (Date.now() >= suppressClickUntil) navigate(item);
+      });
       dom.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, i, el); });
       box.appendChild(dom);
     });
@@ -422,7 +524,7 @@
     overlay.querySelector('#gbf-d-delete').onclick = () => {
       const next = structuredClone(original);
       next[listName].splice(idx, 1);
-      if (saveData(next, expected, true)) removeDialog();
+      if (saveData(next, expected, 'delete')) removeDialog();
     };
     cancel.focus();
   }
@@ -685,7 +787,7 @@
     let snapshot = dataSnapshot, enabled = state.keymapEnabled;
     function reset() { keys.clear(); buttons.clear(); }
     function mapped(event, text) {
-      if (!state.keymapEnabled || event.ctrlKey || event.altKey || event.metaKey || drag || Date.now() < suppressClickUntil || bindingTargetBlocked(event.target)) return null;
+      if (!state.keymapEnabled || event.ctrlKey || event.altKey || event.metaKey || drag || sorting || Date.now() < suppressClickUntil || bindingTargetBlocked(event.target)) return null;
       const item = findBinding(text);
       return item && safeURL(item.url) ? item : null;
     }
@@ -787,7 +889,9 @@
     const content = el.querySelector('.panel-content');
     const box = el.querySelector('.settings');
     settingsOpen = !settingsOpen;
+    el.toggleAttribute('data-settings-open', settingsOpen);
     if (!settingsOpen) {
+      cancelSort();
       box.replaceChildren();
       if (positionBeforeSettings) Object.assign(state, positionBeforeSettings);
       positionBeforeSettings = null;
@@ -881,15 +985,23 @@
     }
     el.addEventListener('pointerdown', event => {
       if (event.button !== 0 || !event.isPrimary || event.target.closest('input,button,select,textarea,.settings')) return;
+      if (sorting || drag) return;
       wake();
       // Focus remains available for keyboard users; mouse clicks must not pin the panel open.
       if (el.contains(document.activeElement)) document.activeElement.blur();
       event.preventDefault();
+      if (settingsOpen && event.target.closest('.sort-handle')) {
+        el.setPointerCapture(event.pointerId);
+        sorting = { id: event.pointerId, x: event.clientX, y: event.clientY, row: event.target.closest('.item'),
+          content: el.querySelector('.panel-content'), list: state.activeList, expected: dataSnapshot };
+        return;
+      }
       if (state.pinned) return;
       drag = { id: event.pointerId, px: event.clientX, py: event.clientY, x: state.x, y: state.y,
         moved: false, userSelect: document.body.style.userSelect };
     });
     window.addEventListener('pointermove', event => {
+      if (event.pointerId === sorting?.id) return moveSort(event);
       if (!drag || event.pointerId !== drag.id) return;
       if (state.pinned || !(event.buttons & 1)) { endDrag(); return; }
       const dx = event.clientX - drag.px, dy = event.clientY - drag.py;
@@ -898,13 +1010,26 @@
       state.x = drag.x + dx; state.y = drag.y + dy;
       layout();
     });
-    window.addEventListener('pointerup', event => { if (event.pointerId === drag?.id) endDrag(); });
-    window.addEventListener('pointercancel', event => { if (event.pointerId === drag?.id) endDrag(); });
-    el.addEventListener('lostpointercapture', endDrag);
+    window.addEventListener('pointerup', event => {
+      if (event.pointerId === sorting?.id) finishSort(event);
+      if (event.pointerId === drag?.id) endDrag();
+    });
+    function cancelPointer(event) {
+      if (event.pointerId === sorting?.id) cancelSort();
+      if (event.pointerId === drag?.id) endDrag();
+    }
+    window.addEventListener('pointercancel', cancelPointer);
+    el.addEventListener('lostpointercapture', cancelPointer);
+    window.addEventListener('keydown', event => {
+      if (sorting && event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation(); cancelSort();
+      }
+    }, true);
     function updateActivity() {
       if (!pageActive()) {
         hovering = false;
         if (!state.collapsed) idleActive = false;
+        cancelSort();
         endDrag();
       } else hovering = el.matches(':hover');
       startIdleTimer(); layout();
@@ -955,6 +1080,17 @@
 #gbf-panel .settings-button{width:100%;margin-top:4px;padding:5px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font:inherit;}
 #gbf-panel .settings-button:focus-visible{outline:2px solid #00bfff;outline-offset:2px;}
 #gbf-panel .km-tag{font-size:10px;color:#9ad;opacity:.9;float:right;}
+#gbf-panel .sort-handle{display:none;}
+#gbf-panel[data-settings-open] .item[data-i]{display:grid;grid-template-columns:24px 1fr 24px;align-items:center;padding:0 4px;min-height:30px;position:relative;}
+#gbf-panel[data-settings-open] .km-tag{grid-column:3;text-align:right;}
+#gbf-panel[data-settings-open] .sort-handle{display:grid;place-items:center;align-self:stretch;cursor:grab;color:#bbb;}
+#gbf-panel .sort-handle:hover{color:#00bfff;}
+#gbf-panel[data-sorting],#gbf-panel[data-sorting] *{cursor:grabbing!important;user-select:none;}
+#gbf-panel .item.sorting{opacity:.45;}
+#gbf-panel .item[data-insert]::after{content:"";position:absolute;left:0;right:0;height:3px;background:#00bfff;pointer-events:none;}
+#gbf-panel .item[data-insert=before]::after{top:0;}
+#gbf-panel .item[data-insert=after]::after{bottom:0;}
+#gbf-sort-preview{position:fixed;left:0;top:0;z-index:9999999;pointer-events:none;box-sizing:border-box;padding:6px;background:#374956;color:white;border:1px solid #00bfff;border-radius:4px;font:12px Arial,sans-serif;text-align:center;overflow-wrap:anywhere;}
 #gbf-ctx .ctx-item{padding:6px 14px;cursor:pointer;}
 #gbf-ctx .ctx-item:hover{background:#444;}
 #gbf-ctx .ctx-del{color:#f88;}
