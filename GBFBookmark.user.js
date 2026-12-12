@@ -14,7 +14,8 @@
   if (document.getElementById('gbf-panel')) return;
 
   const KEY = 'gbf-panel-v15';
-  const DATA_KEY = 'gbf-panel-v16-data';
+  const PREVIOUS_DATA_KEY = 'gbf-panel-v16-data';
+  const DATA_KEY = 'gbf-panel-v17-data';
   const STATE_KEY = 'gbf-panel-v16-state';
   const PANEL_W = 150;
   const IDLE_THIN = 13;
@@ -28,6 +29,7 @@
     hideLeftToolbar: false, hideRightToolbar: false };
   const state = { x: 50, y: 120, activeList: 'raid', dockEdge: null, collapsed: false, ...sharedDefaults };
   let data = {
+    tabOrder: Object.keys(DEFAULT_TAB_NAMES),
     panelTitle: DEFAULT_PANEL_TITLE,
     tabNames: { ...DEFAULT_TAB_NAMES },
     main: [{ name: '首頁', url: '#mypage', keymap: '' }],
@@ -78,12 +80,18 @@
     return false;
   }
 
-  function normalizeData(value) {
+  function normalizeData(value, legacy = false) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('書籤資料格式錯誤');
-    const result = { main: [], raid: [], tabNames: { ...DEFAULT_TAB_NAMES },
+    const tabOrder = legacy ? Object.keys(DEFAULT_TAB_NAMES) : value.tabOrder;
+    if (!Array.isArray(tabOrder) || !tabOrder.length || new Set(tabOrder).size !== tabOrder.length ||
+        tabOrder.some(id => typeof id !== 'string' || !/^(main|raid|tab_\d+)$/.test(id))) throw new Error('標籤順序格式錯誤');
+    const result = { tabOrder, tabNames: {},
       panelTitle: typeof value.panelTitle === 'string' && value.panelTitle.trim() ? value.panelTitle.trim() : DEFAULT_PANEL_TITLE };
-    for (const list of ['main', 'raid']) {
-      if (typeof value.tabNames?.[list] === 'string' && value.tabNames[list].trim()) result.tabNames[list] = value.tabNames[list].trim();
+    for (const list of tabOrder) {
+      const name = value.tabNames?.[list];
+      result.tabNames[list] = typeof name === 'string' && name.trim() ? name.trim() : DEFAULT_TAB_NAMES[list];
+      if (!result.tabNames[list] || (!legacy && !Array.isArray(value[list]))) throw new Error('標籤資料格式錯誤');
+      result[list] = [];
       if (!Array.isArray(value[list])) continue;
       result[list] = value[list].filter(item => item && typeof item === 'object' &&
         typeof item.name === 'string' && typeof item.url === 'string').map(item => ({
@@ -97,7 +105,7 @@
   function sanitizeState(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     for (const key of ['x', 'y']) if (Number.isFinite(value[key])) state[key] = value[key];
-    if (value.activeList === 'main' || value.activeList === 'raid') state.activeList = value.activeList;
+    if (value.activeList !== undefined) state.activeList = data.tabOrder.includes(value.activeList) ? value.activeList : data.tabOrder[0];
     state.dockEdge = value.docked === false ? null : EDGES.includes(value.dockEdge) ? value.dockEdge : null;
     Object.assign(state, sharedValues(value));
     state.collapsed = value.collapsed === true && state.idleMode && !!state.dockEdge;
@@ -106,19 +114,20 @@
   function load() {
     try {
       const savedData = localStorage.getItem(DATA_KEY), savedState = localStorage.getItem(STATE_KEY);
-      if (savedData !== null) data = normalizeData(JSON.parse(savedData));
+      const source = savedData ?? localStorage.getItem(PREVIOUS_DATA_KEY);
+      if (source !== null) data = normalizeData(JSON.parse(source), savedData === null);
       if (savedState !== null) sanitizeState(JSON.parse(savedState));
-      if (savedData === null || savedState === null) {
+      if (source === null || savedState === null) {
         const legacyRaw = localStorage.getItem(KEY);
         const legacy = legacyRaw === null ? {} : JSON.parse(legacyRaw);
         if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('舊書籤資料格式錯誤');
-        if (savedData === null && legacy.data !== undefined) data = normalizeData(legacy.data);
+        if (source === null && legacy.data !== undefined) data = normalizeData(legacy.data, true);
         if (savedState === null) sanitizeState(legacy.state);
-        // Keep the legacy value untouched; partial migration can be retried safely.
-        if (savedData === null) localStorage.setItem(DATA_KEY, JSON.stringify(data));
-        if (savedState === null) localStorage.setItem(STATE_KEY, JSON.stringify(state));
       }
-      dataSnapshot = localStorage.getItem(DATA_KEY);
+      // Keep earlier versions untouched so their two-tab writers cannot erase custom tabs.
+      dataSnapshot = savedData ?? JSON.stringify(data);
+      if (savedData === null) localStorage.setItem(DATA_KEY, dataSnapshot);
+      if (savedState === null) localStorage.setItem(STATE_KEY, JSON.stringify(state));
     } catch (error) {
       storageBlocked = true;
       notify('讀取或遷移失敗，原始資料已保留，暫停保存：' + error.message);
@@ -183,10 +192,13 @@
   }
 
   const SORT_CONFLICT = '其他分頁已修改書籤，已取消排序。請重新拖曳。';
+  const TAB_CONFLICT = '其他分頁已修改標籤或書籤，請取消後重新選擇。';
+  let refreshTabManager = null;
   function saveData(next, expected, action = 'edit') {
     if (storageBlocked) return notify('資料讀取失敗，暫時無法保存。原始資料未被覆蓋。');
     try {
       if (localStorage.getItem(DATA_KEY) !== expected) {
+        if (action === 'tabs') return notify(TAB_CONFLICT, 'data');
         if (action === 'sort') return notify(SORT_CONFLICT, 'data');
         return notify(action === 'delete' ? '其他分頁已修改書籤，未執行刪除。請關閉後重新選擇書籤。' :
           '其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
@@ -200,7 +212,7 @@
       render(panel);
       return true;
     } catch (error) {
-      const message = { sort: '書籤排序保存失敗：', delete: '刪除書籤失敗：', edit: '書籤保存失敗，輸入已保留：' };
+      const message = { tabs: '標籤保存失敗：', sort: '書籤排序保存失敗：', delete: '刪除書籤失敗：', edit: '書籤保存失敗，輸入已保留：' };
       return notify(message[action] + error.message, 'data');
     }
   }
@@ -222,6 +234,7 @@
         dataSnapshot = raw;
         removeCtxMenu();
         render(panel);
+        refreshTabManager?.();
         if (dialogSnapshot !== null) notify('其他分頁已修改書籤。目前輸入已保留，請關閉後重新開啟編輯。', 'data');
       } catch (error) { storageBlocked = true; notify('同步失敗，暫停保存：' + error.message); }
     });
@@ -333,24 +346,36 @@
     saveState({ idleMode: !state.idleMode, collapsed: false });
   }
 
-  /* ─── bookmark sorting ──────────────────────────── */
+  /* ─── sorting ───────────────────────────────────── */
+  const SORT_HANDLE = '<span class="sort-handle" title="拖曳排序" aria-hidden="true">' +
+    '<svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">' +
+    '<circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/>' +
+    '<circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/>' +
+    '<circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg></span>';
   let sorting = null;
+
+  function startSort(event, content, list) {
+    event.preventDefault();
+    content.setPointerCapture(event.pointerId);
+    sorting = { id: event.pointerId, x: event.clientX, y: event.clientY, row: event.target.closest('[data-i]'),
+      content, list, expected: dataSnapshot };
+  }
 
   function cancelSort() {
     if (!sorting) return;
-    const { id, row, preview, marker, frame } = sorting;
+    const { id, row, preview, marker, frame, content } = sorting;
     sorting = null;
     cancelAnimationFrame(frame);
     marker?.removeAttribute('data-insert');
     row.classList.remove('sorting');
     preview?.remove();
-    panel.removeAttribute('data-sorting');
-    if (panel.hasPointerCapture(id)) panel.releasePointerCapture(id);
+    content.removeAttribute('data-sorting');
+    if (content.hasPointerCapture(id)) content.releasePointerCapture(id);
   }
 
   function sortTarget(x, y) {
-    const row = document.elementFromPoint(x, y)?.closest('#gbf-panel .menu .item[data-i]');
-    if (!row) return null;
+    const row = document.elementFromPoint(x, y)?.closest('[data-i]');
+    if (!row || row.parentElement !== sorting.row.parentElement) return null;
     const rect = row.getBoundingClientRect();
     return { row, after: y >= rect.top + rect.height / 2 };
   }
@@ -369,7 +394,7 @@
 
     const menu = s.row.parentElement;
     const first = menu.firstElementChild.getBoundingClientRect();
-    const last = menu.lastElementChild.previousElementSibling.getBoundingClientRect();
+    const last = (s.list === 'tabOrder' ? menu.lastElementChild : menu.lastElementChild.previousElementSibling).getBoundingClientRect();
     let step = 0;
     if (y < view.top + 28 && first.top < view.top) step = Math.max(-8, (first.top - view.top) / scale);
     if (y > view.bottom - 28 && last.bottom > view.bottom) step = Math.min(8, (last.bottom - view.bottom) / scale);
@@ -386,11 +411,11 @@
       s.preview = document.createElement('div');
       s.preview.id = 'gbf-sort-preview';
       s.preview.setAttribute('aria-hidden', 'true');
-      s.preview.textContent = s.row.textContent;
+      s.preview.textContent = s.list === 'tabOrder' ? data.tabNames[data.tabOrder[s.row.dataset.i]] : s.row.textContent;
       s.preview.style.width = s.row.offsetWidth + 'px';
       document.documentElement.appendChild(s.preview);
       s.row.classList.add('sorting');
-      panel.dataset.sorting = '';
+      s.content.dataset.sorting = '';
     }
     s.x = event.clientX; s.y = event.clientY;
     cancelAnimationFrame(s.frame);
@@ -409,7 +434,7 @@
     const next = structuredClone(data);
     const [item] = next[list].splice(from, 1);
     next[list].splice(to, 0, item);
-    saveData(next, expected, 'sort');
+    if (saveData(next, expected, 'sort') && list === 'tabOrder') refreshTabManager?.();
   }
 
   /* ─── render ────────────────────────────────────── */
@@ -425,6 +450,7 @@
 
   function render(el) {
     cancelSort();
+    if (!data.tabOrder.includes(state.activeList)) state.activeList = data.tabOrder[0];
     const title = el.querySelector('.title');
     title.textContent = data.panelTitle;
     title.title = data.panelTitle;
@@ -434,11 +460,7 @@
     list.forEach((item, i) => {
       const dom = document.createElement('div');
       dom.className = 'item'; dom.dataset.i = i;
-      dom.innerHTML = '<span class="sort-handle" title="拖曳排序" aria-hidden="true">' +
-        '<svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">' +
-        '<circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/>' +
-        '<circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/>' +
-        '<circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg></span>';
+      dom.innerHTML = SORT_HANDLE;
       dom.appendChild(document.createTextNode(item.name));
       if (item.keymap) {
         const tag = document.createElement('span'); tag.className = 'km-tag'; tag.textContent = bindingLabel(item.keymap);
@@ -459,7 +481,16 @@
     add.className = 'item add-btn'; add.textContent = '＋ 新增書籤'; makeAction(add);
     add.onclick = () => { if (Date.now() >= suppressClickUntil) showAddDialog(el); };
     box.appendChild(add);
-    el.querySelectorAll('.tabs span').forEach(tab => {
+    const tabs = el.querySelector('.tabs');
+    if (tabs.children.length !== data.tabOrder.length || data.tabOrder.some((id,i) => tabs.children[i].dataset.tab !== id)) {
+      tabs.replaceChildren(...data.tabOrder.map(id => {
+        const tab = document.createElement('span');
+        tab.dataset.tab = id;
+        makeAction(tab);
+        return tab;
+      }));
+    }
+    for (const tab of tabs.children) {
       tab.textContent = data.tabNames[tab.dataset.tab];
       tab.title = tab.textContent;
       tab.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, null, el, tab.dataset.tab); };
@@ -469,7 +500,7 @@
         if (Date.now() < suppressClickUntil) return;
         state.activeList = tab.dataset.tab; saveState({ activeList: state.activeList }); render(el);
       };
-    });
+    }
     layout();
   }
 
@@ -531,7 +562,7 @@
 
   function validateKeymap(keymap, listName, index = -1) {
     if (!keymap) return true;
-    for (const list of ['main', 'raid']) {
+    for (const list of data.tabOrder) {
       const conflict = data[list].find((item, i) => !(list === listName && i === index) && item.keymap === keymap);
       if (conflict) return notify('此按鍵已用於「' + data.tabNames[list] + '／' + conflict.name + '」，請更換或清空映射。', 'input');
     }
@@ -541,7 +572,9 @@
   function showRenameDialog(tabName, returnFocus) {
     const expected = dataSnapshot;
     showDialog({ title: '自定義標籤名', name: data.tabNames[tabName], nameOnly: true, returnFocus,
+      emptyHint: DEFAULT_TAB_NAMES[tabName] ? '留空恢復預設名稱' : '請輸入標籤名',
       onConfirm(name) {
+        if (!name && !DEFAULT_TAB_NAMES[tabName]) return notify('請輸入標籤名。', 'input');
         const next = structuredClone(data);
         next.tabNames[tabName] = name || DEFAULT_TAB_NAMES[tabName];
         return saveData(next, expected);
@@ -564,6 +597,7 @@
     if (!item) return;
     showDialog({ title: '編輯書籤', name: item.name, url: item.url, keymap: item.keymap,
       onConfirm(name, url, keymap) {
+        if (!data[listName]) return notify(TAB_CONFLICT, 'data');
         if (!validateKeymap(keymap, listName, idx)) return false;
         const next = structuredClone(data); next[listName][idx] = { name, url, keymap };
         return saveData(next, expected);
@@ -573,6 +607,7 @@
     const listName = state.activeList, expected = dataSnapshot;
     showDialog({ title: '新增書籤', name: document.title || '', url: location.hash || location.href,
       onConfirm(name, url, keymap) {
+        if (!data[listName]) return notify(TAB_CONFLICT, 'data');
         if (!validateKeymap(keymap, listName)) return false;
         const next = structuredClone(data); next[listName].push({ name, url, keymap });
         return saveData(next, expected);
@@ -595,7 +630,7 @@
     document.documentElement.appendChild(overlay);
     overlay.addEventListener('click', event => { if (event.target === overlay) removeDialog(); });
     overlay.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && canClose()) { event.preventDefault(); event.stopPropagation(); removeDialog(); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (canClose()) removeDialog(); }
       if (event.key !== 'Tab') return;
       const items = overlay.querySelectorAll(DIALOG_CONTROLS);
       const first = items[0], last = items[items.length - 1];
@@ -703,6 +738,7 @@
   function removeDialog() {
     const overlay = document.getElementById('gbf-dialog-overlay');
     if (!overlay) return;
+    if (refreshTabManager) { cancelSort(); refreshTabManager = null; }
     overlay.remove(); dialogSnapshot = null; clearNotice('input');
     const target = dialogReturnFocus?.isConnected ? dialogReturnFocus : panel.querySelector('.title');
     target.focus({ preventScroll: true });
@@ -772,9 +808,8 @@
 
   function findBinding(text) {
     if (!text) return null;
-    for (const listName of Object.keys(data)) {
+    for (const listName of data.tabOrder) {
       const list = data[listName];
-      if (!Array.isArray(list)) continue;
       for (const item of list) {
         if (item && item.keymap === text && item.url) return item;
       }
@@ -883,6 +918,96 @@
     box.querySelector('input').focus();
   }
 
+  function showTabManager(returnFocus) {
+    let editing = false, scroll = 0;
+    const overlay = createDialog('管理標籤', returnFocus, () => {
+      if (!editing) return true;
+      showList();
+      return false;
+    });
+    const box = overlay.firstElementChild;
+    box.className = 'gbf-tab-manager';
+    function showList() {
+      editing = false;
+      clearNotice('input');
+      box.innerHTML = `<strong>管理標籤</strong><div class="tab-list"></div>
+        <div class="tab-actions"><button id="gbf-tab-add">＋ 新增標籤</button><button id="gbf-tab-close">關閉</button></div>`;
+      const list = box.querySelector('.tab-list');
+      data.tabOrder.forEach((id, i) => {
+        const row = document.createElement('div');
+        row.dataset.i = i;
+        row.innerHTML = SORT_HANDLE + '<span class="tab-name"></span><button class="rename">改名</button><button class="delete">刪除</button>';
+        const label = row.querySelector('.tab-name');
+        label.title = label.textContent = data.tabNames[id];
+        row.querySelector('.rename').onclick = () => edit(id);
+        const del = row.querySelector('.delete');
+        del.disabled = data.tabOrder.length === 1;
+        del.onclick = () => edit(id, true);
+        list.appendChild(row);
+      });
+      list.scrollTop = scroll ?? list.scrollHeight;
+      list.onpointerdown = event => {
+        if (event.button === 0 && event.isPrimary && !sorting && event.target.closest('.sort-handle')) {
+          startSort(event, list, 'tabOrder');
+        }
+      };
+      const add = box.querySelector('#gbf-tab-add');
+      add.onclick = () => edit();
+      box.querySelector('#gbf-tab-close').onclick = removeDialog;
+      add.focus({ preventScroll: true });
+    }
+    function edit(id, deleting = false) {
+      if (sorting) return;
+      const expected = dataSnapshot;
+      const title = deleting ? '刪除標籤' : id ? '重新命名標籤' : '新增標籤';
+      editing = true;
+      scroll = box.querySelector('.tab-list').scrollTop;
+      box.innerHTML = `<strong>${title}</strong>
+        ${deleting ? '<div class="tab-warning"></div>' : '<input type="text" id="gbf-d-name" aria-label="標籤名" placeholder="請輸入標籤名">'}
+        <div class="tab-actions"><button id="gbf-d-cancel">取消</button>
+          <button id="gbf-d-ok" class="${deleting ? 'danger' : 'confirm'}">${deleting ? '刪除' : '確定'}</button></div>`;
+      const cancel = box.querySelector('#gbf-d-cancel');
+      cancel.onclick = showList;
+      const input = box.querySelector('input');
+      if (deleting) {
+        box.querySelector('.tab-warning').textContent = `確定要刪除「${data.tabNames[id]}」及其中的 ${data[id].length} 個書籤嗎？此操作無法復原。`;
+        cancel.focus();
+      } else {
+        input.value = id ? data.tabNames[id] : '';
+        if (DEFAULT_TAB_NAMES[id]) input.placeholder = '留空恢復預設名稱';
+        input.focus(); input.select();
+      }
+      box.querySelector('#gbf-d-ok').onclick = () => {
+        if (dataSnapshot !== expected) return notify(TAB_CONFLICT, 'data');
+        const next = structuredClone(data);
+        if (deleting) {
+          if (next.tabOrder.length === 1) return;
+          next.tabOrder.splice(next.tabOrder.indexOf(id), 1);
+          delete next.tabNames[id];
+          delete next[id];
+        } else {
+          const name = input.value.trim() || DEFAULT_TAB_NAMES[id];
+          if (!name) return notify('請輸入標籤名。', 'input');
+          const target = id || 'tab_' + crypto.getRandomValues(new Uint32Array(2)).join('');
+          if (!id) {
+            next.tabOrder.push(target);
+            next[target] = [];
+          }
+          next.tabNames[target] = name;
+        }
+        if (!saveData(next, expected, 'tabs')) return;
+        if (!id) scroll = null;
+        showList();
+      };
+    }
+    refreshTabManager = () => {
+      if (editing) return notify(TAB_CONFLICT, 'data');
+      scroll = box.querySelector('.tab-list').scrollTop;
+      showList();
+    };
+    showList();
+  }
+
   let scrollBeforeSettings = 0, positionBeforeSettings = null;
   function toggleSettings(el) {
     wake();
@@ -912,6 +1037,7 @@
         <span>啟用按鍵映射</span>
       </label>
       <button type="button" class="settings-button" id="gbf-interface-settings">界面設置</button>
+      <button type="button" class="settings-button" id="gbf-manage-tabs">管理標籤</button>
       <button type="button" class="settings-button" id="gbf-custom-title">自定義標題</button>`;
     box.querySelector('#op').oninput = ({ target }) => { if (!saveState({ opacity: +target.value })) target.value = state.opacity; };
     box.querySelector('#idle').oninput = ({ target }) => { if (!saveState({ idleSec: +target.value })) target.value = state.idleSec; };
@@ -925,6 +1051,8 @@
     box.querySelector('#keymap-enabled').onchange = ({ target }) => { if (!saveState({ keymapEnabled: target.checked })) target.checked = state.keymapEnabled; };
     const interfaceButton = box.querySelector('#gbf-interface-settings');
     interfaceButton.onclick = () => showInterfaceSettings(interfaceButton);
+    const manageButton = box.querySelector('#gbf-manage-tabs');
+    manageButton.onclick = () => showTabManager(manageButton);
     const titleButton = box.querySelector('#gbf-custom-title');
     titleButton.onclick = () => showTitleDialog(titleButton);
   }
@@ -936,12 +1064,10 @@
     panel = document.createElement('div'); panel.id = 'gbf-panel';
     panel.innerHTML = '<div class="panel-shell"><div class="panel-header"><div class="title"></div>' +
       '<button type="button" class="pin"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 7 4 4v2H6v-2l4-4-1-7zM12 16v5"/></svg></button></div>' +
-      '<div class="panel-content"><div class="tabs"><span data-tab="main">主</span>' +
-      '<span data-tab="raid">副本</span></div><div class="menu"></div><div class="settings"></div></div></div>';
+      '<div class="panel-content"><div class="tabs"></div><div class="menu"></div><div class="settings"></div></div></div>';
     // Outside the game body: body transforms/zoom must not become the fixed containing block.
     document.documentElement.appendChild(panel);
     makeAction(panel.querySelector('.title'));
-    panel.querySelectorAll('.tabs span').forEach(makeAction);
     bind(panel); render(panel);
     let observer;
     try {
@@ -991,9 +1117,7 @@
       if (el.contains(document.activeElement)) document.activeElement.blur();
       event.preventDefault();
       if (settingsOpen && event.target.closest('.sort-handle')) {
-        el.setPointerCapture(event.pointerId);
-        sorting = { id: event.pointerId, x: event.clientX, y: event.clientY, row: event.target.closest('.item'),
-          content: el.querySelector('.panel-content'), list: state.activeList, expected: dataSnapshot };
+        startSort(event, el.querySelector('.panel-content'), state.activeList);
         return;
       }
       if (state.pinned) return;
@@ -1019,7 +1143,7 @@
       if (event.pointerId === drag?.id) endDrag();
     }
     window.addEventListener('pointercancel', cancelPointer);
-    el.addEventListener('lostpointercapture', cancelPointer);
+    window.addEventListener('lostpointercapture', cancelPointer);
     window.addEventListener('keydown', event => {
       if (sorting && event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); cancelSort();
@@ -1062,8 +1186,9 @@
 #gbf-panel .panel-content{min-height:0;overflow:auto;padding-top:3px;}
 #gbf-panel [role=button]:focus-visible{outline:2px solid #00bfff;outline-offset:-2px;}
 #gbf-panel .item{overflow-wrap:anywhere;}
-#gbf-panel .tabs{display:flex;gap:4px;background:#1e1e1e;padding:0 3px 3px;}
+#gbf-panel .tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;background:#1e1e1e;padding:0 3px 3px;}
 #gbf-panel .tabs span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;padding:5px;background:#444;cursor:pointer;border-radius:4px;}
+#gbf-panel .tabs span:last-child:nth-child(odd){grid-column:1/-1;}
 #gbf-panel .tabs span.active{background:#fff;color:#000;}
 #gbf-panel .menu{padding:0;}
 #gbf-panel .item{display:block;width:100%;box-sizing:border-box;background:#555;margin:0;padding:6px;text-align:center;cursor:pointer;border-radius:0;border-bottom:2px solid #1e1e1e;transition:background .2s;}
@@ -1083,14 +1208,14 @@
 #gbf-panel .sort-handle{display:none;}
 #gbf-panel[data-settings-open] .item[data-i]{display:grid;grid-template-columns:24px 1fr 24px;align-items:center;padding:0 4px;min-height:30px;position:relative;}
 #gbf-panel[data-settings-open] .km-tag{grid-column:3;text-align:right;}
-#gbf-panel[data-settings-open] .sort-handle{display:grid;place-items:center;align-self:stretch;cursor:grab;color:#bbb;}
-#gbf-panel .sort-handle:hover{color:#00bfff;}
-#gbf-panel[data-sorting],#gbf-panel[data-sorting] *{cursor:grabbing!important;user-select:none;}
-#gbf-panel .item.sorting{opacity:.45;}
-#gbf-panel .item[data-insert]::after{content:"";position:absolute;left:0;right:0;height:3px;background:#00bfff;pointer-events:none;}
-#gbf-panel .item[data-insert=before]::after{top:0;}
-#gbf-panel .item[data-insert=after]::after{bottom:0;}
-#gbf-sort-preview{position:fixed;left:0;top:0;z-index:9999999;pointer-events:none;box-sizing:border-box;padding:6px;background:#374956;color:white;border:1px solid #00bfff;border-radius:4px;font:12px Arial,sans-serif;text-align:center;overflow-wrap:anywhere;}
+:is(#gbf-panel[data-settings-open],#gbf-dialog-overlay) .sort-handle{display:grid;place-items:center;align-self:stretch;cursor:grab;color:#bbb;touch-action:none;}
+:is(#gbf-panel,#gbf-dialog-overlay) .sort-handle:hover{color:#00bfff;}
+:is(#gbf-panel,#gbf-dialog-overlay) [data-sorting] *{cursor:grabbing!important;user-select:none;}
+:is(#gbf-panel,#gbf-dialog-overlay) .sorting{opacity:.45;}
+:is(#gbf-panel,#gbf-dialog-overlay) [data-insert]::after{content:"";position:absolute;left:0;right:0;height:3px;background:#00bfff;pointer-events:none;}
+:is(#gbf-panel,#gbf-dialog-overlay) [data-insert=before]::after{top:0;}
+:is(#gbf-panel,#gbf-dialog-overlay) [data-insert=after]::after{bottom:0;}
+#gbf-sort-preview{position:fixed;left:0;top:0;z-index:10000001;pointer-events:none;box-sizing:border-box;padding:6px;background:#374956;color:white;border:1px solid #00bfff;border-radius:4px;font:12px Arial,sans-serif;text-align:center;overflow-wrap:anywhere;}
 #gbf-ctx .ctx-item{padding:6px 14px;cursor:pointer;}
 #gbf-ctx .ctx-item:hover{background:#444;}
 #gbf-ctx .ctx-del{color:#f88;}
@@ -1115,6 +1240,20 @@
 #gbf-dialog-overlay .gbf-switch input:focus-visible+.gbf-switch-track{outline:2px solid #00bfff;outline-offset:3px;}
 #gbf-dialog-overlay .gbf-dialog-close{display:block;margin:14px 0 0 auto;padding:5px 12px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font:inherit;}
 #gbf-dialog-overlay .gbf-dialog-close:focus-visible{outline:2px solid #00bfff;outline-offset:2px;}
+#gbf-dialog-overlay .gbf-tab-manager{width:350px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;}
+#gbf-dialog-overlay .tab-list{overflow:auto;max-height:55vh;}
+#gbf-dialog-overlay .tab-list>div{display:grid;grid-template-columns:24px 1fr auto auto;gap:6px;align-items:center;position:relative;padding:6px 4px;background:#393939;border-bottom:2px solid #2a2a2a;}
+#gbf-dialog-overlay .tab-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+#gbf-dialog-overlay .tab-warning{overflow-wrap:anywhere;line-height:1.6;}
+#gbf-dialog-overlay .tab-actions{display:flex;justify-content:flex-end;gap:8px;}
+#gbf-dialog-overlay #gbf-tab-add{margin-right:auto;color:#8f8;}
+#gbf-dialog-overlay .gbf-tab-manager :is(button,input){font:inherit;color:white;padding:5px 9px;border:1px solid #555;border-radius:4px;background:#333;}
+#gbf-dialog-overlay .gbf-tab-manager input{background:#1a1a1a;min-width:0;}
+#gbf-dialog-overlay .gbf-tab-manager button{cursor:pointer;}
+#gbf-dialog-overlay .gbf-tab-manager button:disabled{opacity:.4;cursor:default;}
+#gbf-dialog-overlay .gbf-tab-manager .delete{color:#f88;}
+#gbf-dialog-overlay .gbf-tab-manager .danger{background:#b32626;}
+#gbf-dialog-overlay .gbf-tab-manager .confirm{background:#00bfff;color:#000;}
 [data-gbf-toolbar-hidden]{display:none!important;}
 `;
     document.head.appendChild(s);
