@@ -155,7 +155,7 @@
   }
 
   function keymapStatus() {
-    return state.keymapEnabled ? '按鍵映射已啟用' : '按鍵映射尚未啟用；可在右鍵標題的設定中開啟。';
+    return state.keymapEnabled ? '按鍵映射（已啟用）' : '按鍵映射（未啟用）';
   }
 
   function syncSettings(value) {
@@ -554,8 +554,8 @@
     const listName = state.activeList, expected = dataSnapshot;
     const menu = document.createElement('div');
     menu.id = 'gbf-ctx';
-    menu.innerHTML = tabName ? '<div class="ctx-item" id="ctx-rename">自定義標籤名</div>' : `<div class="ctx-item" id="ctx-edit">✏️ 編輯</div>
-                      <div class="ctx-item ctx-del" id="ctx-del">🗑️ 刪除</div>`;
+    menu.innerHTML = tabName ? '<div class="ctx-item" id="ctx-rename">自定義標籤名</div>' : `<div class="ctx-item" id="ctx-edit">編輯</div>
+                      <div class="ctx-item ctx-del" id="ctx-del">刪除</div>`;
     menu.style.cssText = 'position:fixed;z-index:9999999;background:#2a2a2a;border:1px solid #555;' +
       'border-radius:5px;padding:3px 0;min-width:100px;font-size:12px;color:#fff;' +
       'box-shadow:0 4px 12px rgba(0,0,0,.4);';
@@ -720,12 +720,11 @@
             style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
             border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;">
           <div id="gbf-d-fill" style="margin-top:4px;font-size:11px;color:#00bfff;cursor:pointer;">
-            📋 讀取目前頁面
+            讀取目前頁面
           </div>
         </div>
         <div style="margin-bottom:12px;">
-          <div style="margin-bottom:4px;color:#aaa;font-size:11px;">按鍵映射</div>
-          <div id="gbf-keymap-status" style="max-width:300px;margin-bottom:6px;font-size:11px;color:#aaa;">${keymapStatus()}</div>
+          <div id="gbf-keymap-status" style="margin-bottom:4px;color:#aaa;font-size:11px;">${keymapStatus()}</div>
           <input id="gbf-d-key" type="text" value="${esc(bindingLabel(keymap))}" readonly
             placeholder="點擊後按鍵"
             style="width:74px;height:30px;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
