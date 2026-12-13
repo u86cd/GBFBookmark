@@ -166,6 +166,7 @@
     const restartIdle = modeChanged || state.idleSec !== options.idleSec;
     const refresh = state.pinned !== options.pinned || state.opacity !== options.opacity || state.panelWidth !== options.panelWidth;
     Object.assign(state, options);
+    panel.toggleAttribute('data-keymap-disabled', !state.keymapEnabled);
     for (const key of Object.keys(INTERFACE_OPTIONS)) {
       const input = document.getElementById('gbf-' + key);
       if (input) input.checked = state[key];
@@ -507,6 +508,7 @@
       dom.appendChild(document.createTextNode(item.name));
       if (item.keymap) {
         const tag = document.createElement('span'); tag.className = 'km-tag'; tag.textContent = bindingLabel(item.keymap);
+        dom.dataset.shortcut = tag.textContent;
         dom.append(' ', tag);
       }
       makeAction(dom);
@@ -1182,6 +1184,7 @@
     // Restore only the intent; layout measures content before the first visible frame.
     idleActive = state.collapsed;
     panel = document.createElement('div'); panel.id = 'gbf-panel';
+    panel.toggleAttribute('data-keymap-disabled', !state.keymapEnabled);
     panel.innerHTML = '<div class="panel-shell"><div class="panel-header"><div class="title"></div>' +
       '<button type="button" class="pin"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 7 4 4v2H6v-2l4-4-1-7zM12 16v5"/></svg></button></div>' +
       '<div class="panel-content"><div class="tabs"></div><div class="menu"></div><div class="settings"></div></div></div>';
@@ -1310,7 +1313,7 @@
 #gbf-panel .tabs span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;padding:5px;background:#444;cursor:pointer;border-radius:4px;}
 #gbf-panel .tabs span:last-child:nth-child(odd){grid-column:1/-1;}
 #gbf-panel .tabs span.active{background:#fff;color:#000;}
-#gbf-panel .menu{padding:0;}
+#gbf-panel .menu{padding:0;container-type:inline-size;}
 #gbf-panel .item{display:block;width:100%;box-sizing:border-box;background:#555;margin:0;padding:6px;text-align:center;cursor:pointer;border-radius:0;border-bottom:2px solid #1e1e1e;transition:background .2s;}
 #gbf-panel .item:last-child{border-bottom:none;}
 #gbf-panel .item:hover{background:#666;}
@@ -1335,10 +1338,21 @@
 #gbf-panel .keymap-toggle input{margin:0;}
 #gbf-panel .settings-button{width:100%;margin-top:4px;padding:5px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font:inherit;}
 #gbf-panel .settings-button:focus-visible{outline:2px solid #00bfff;outline-offset:2px;}
-#gbf-panel .km-tag{font-size:10px;color:#9ad;opacity:.9;float:right;}
+#gbf-panel .km-tag{font-size:10px;color:#b8d2ef;text-align:right;}
+#gbf-panel[data-keymap-disabled] .item .km-tag{color:color-mix(in srgb,currentColor 45%,#888);text-decoration:line-through;}
 #gbf-panel .sort-handle{display:none;}
 #gbf-panel[data-settings-open] .item[data-i]{display:grid;grid-template-columns:24px 1fr 24px;align-items:center;padding:0 4px;min-height:30px;position:relative;}
-#gbf-panel[data-settings-open] .km-tag{grid-column:3;text-align:right;}
+/* Mirror the shortcut's intrinsic width to center the name independently of the key. */
+#gbf-panel .menu .item[data-shortcut]{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:3px;padding-inline:4px;}
+#gbf-panel .item[data-shortcut]::before{content:attr(data-shortcut);visibility:hidden;font-size:10px;grid-area:1/1;}
+#gbf-panel .item[data-shortcut] .sort-handle{grid-area:1/1;width:24px;justify-self:start;}
+#gbf-panel .item[data-shortcut] .km-tag{grid-area:1/3;}
+#gbf-panel .item[data-shortcut]::before,#gbf-panel .km-tag{white-space:nowrap;}
+#gbf-panel[data-settings-open] .item[data-shortcut]::before,#gbf-panel[data-settings-open] .km-tag{min-width:24px;}
+@container (width < 140px){
+  #gbf-panel .menu .item[data-shortcut]{column-gap:2px;padding-inline:3px;}
+  #gbf-panel .item[data-shortcut]::before,#gbf-panel .km-tag{font-size:9px;}
+}
 :is(#gbf-panel[data-settings-open],#gbf-dialog-overlay) .sort-handle{display:grid;place-items:center;align-self:stretch;cursor:grab;color:#bbb;touch-action:none;}
 :is(#gbf-panel,#gbf-dialog-overlay) .sort-handle:hover{color:#00bfff;}
 :is(#gbf-panel,#gbf-dialog-overlay) [data-sorting] *{cursor:grabbing!important;user-select:none;}
