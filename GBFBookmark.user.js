@@ -242,10 +242,11 @@
       const raw = JSON.stringify(next);
       // ponytail: simultaneous edits are last-write-wins; transactional storage if collaborative editing is needed.
       localStorage.setItem(DATA_KEY, raw);
+      const previousList = data[state.activeList];
       data = next;
       dataSnapshot = raw;
       clearNotice('data');
-      render(panel);
+      render(panel, previousList);
       return true;
     } catch (error) {
       const message = { tabs: '標籤保存失敗：', sort: '書籤排序保存失敗：', delete: '刪除書籤失敗：', edit: '書籤保存失敗，輸入已保留：',
@@ -266,6 +267,7 @@
         }
         if (event.key === STATE_KEY) return;
       }
+      const previousList = data[state.activeList];
       try {
         const raw = localStorage.getItem(DATA_KEY);
         if (sorting && raw !== sorting.expected) {
@@ -277,7 +279,7 @@
         loadData(raw);
       } catch (error) { blockData(error); }
       removeCtxMenu();
-      render(panel);
+      render(panel, previousList);
       refreshTabManager?.();
       if (dataSnapshot !== null && dialogSnapshot !== null) notify('其他分頁已修改書籤。目前輸入已保留，請關閉後重新開啟編輯。', 'data');
     });
@@ -508,13 +510,7 @@
     });
   }
 
-  function render(el) {
-    cancelSort();
-    if (!data.tabOrder.includes(state.activeList)) state.activeList = data.tabOrder[0];
-    const title = el.querySelector('.title');
-    title.textContent = data.panelTitle;
-    title.title = data.panelTitle;
-    const list = data[state.activeList];
+  function renderMenu(el, list) {
     const box = el.querySelector('.menu');
     box.replaceChildren();
     list.forEach((item, i) => {
@@ -554,26 +550,50 @@
     add.className = 'item add-btn add-action'; add.textContent = '＋ 新增書籤'; makeAction(add);
     add.onclick = () => { if (Date.now() >= suppressClickUntil) showAddDialog(); };
     box.appendChild(add);
+  }
+
+  // Local renames reuse the array. Storage events supply freshly parsed rows.
+  function sameList(previous, list) {
+    return previous === list || (previous?.length === list.length && list.every((item, i) => {
+      const old = previous[i];
+      return old.type === item.type && old.name === item.name && old.url === item.url &&
+        old.keymap === item.keymap && old.backgroundColor === item.backgroundColor;
+    }));
+  }
+
+  function render(el, previousList) {
+    cancelSort();
+    if (!data.tabOrder.includes(state.activeList)) state.activeList = data.tabOrder[0];
+    const title = el.querySelector('.title');
+    if (title.title !== data.panelTitle) title.title = title.textContent = data.panelTitle;
     const tabs = el.querySelector('.tabs');
-    if (tabs.children.length !== data.tabOrder.length || data.tabOrder.some((id,i) => tabs.children[i].dataset.tab !== id)) {
+    const tabsChanged = tabs.children.length !== data.tabOrder.length ||
+      data.tabOrder.some((id,i) => tabs.children[i].dataset.tab !== id);
+    if (tabsChanged) {
       tabs.replaceChildren(...data.tabOrder.map(id => {
         const tab = document.createElement('span');
         tab.dataset.tab = id;
         makeAction(tab);
+        tab.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, null, el, id); };
+        tab.onclick = () => {
+          if (id === state.activeList || Date.now() < suppressClickUntil) return;
+          state.activeList = id;
+          saveState({ activeList: id });
+          render(el);
+        };
         return tab;
       }));
     }
     for (const tab of tabs.children) {
-      tab.textContent = data.tabNames[tab.dataset.tab];
-      tab.title = tab.textContent;
-      tab.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, null, el, tab.dataset.tab); };
-      tab.classList.toggle('active', tab.dataset.tab === state.activeList);
-      tab.setAttribute('aria-pressed', String(tab.dataset.tab === state.activeList));
-      tab.onclick = () => {
-        if (Date.now() < suppressClickUntil) return;
-        state.activeList = tab.dataset.tab; saveState({ activeList: state.activeList }); render(el);
-      };
+      const id = tab.dataset.tab, active = id === state.activeList;
+      if (tab.title !== data.tabNames[id]) tab.title = tab.textContent = data.tabNames[id];
+      if (tab.getAttribute('aria-pressed') !== String(active)) {
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-pressed', String(active));
+      }
     }
+    const list = data[state.activeList];
+    if (tabsChanged || !sameList(previousList, list)) renderMenu(el, list);
     layout();
   }
 
@@ -650,9 +670,8 @@
       emptyHint: DEFAULT_TAB_NAMES[tabName] ? '留空恢復預設名稱' : '請輸入標籤名',
       onConfirm(name) {
         if (!name && !DEFAULT_TAB_NAMES[tabName]) return notify('請輸入標籤名。', 'input');
-        const next = structuredClone(data);
-        next.tabNames[tabName] = name || DEFAULT_TAB_NAMES[tabName];
-        return saveData(next, expected);
+        const tabNames = { ...data.tabNames, [tabName]: name || DEFAULT_TAB_NAMES[tabName] };
+        return saveData({ ...data, tabNames }, expected);
       } });
   }
 
@@ -661,9 +680,7 @@
     showDialog({ title: '自定義標題', name: data.panelTitle, nameLabel: '標題',
       emptyHint: '留空恢復預設標題 ' + DEFAULT_PANEL_TITLE, returnFocus,
       onConfirm(name) {
-        const next = structuredClone(data);
-        next.panelTitle = name || DEFAULT_PANEL_TITLE;
-        return saveData(next, expected);
+        return saveData({ ...data, panelTitle: name || DEFAULT_PANEL_TITLE }, expected);
       } });
   }
 
@@ -1113,7 +1130,7 @@
       }
       box.querySelector('#gbf-d-ok').onclick = () => {
         if (dataSnapshot !== expected) return notify(TAB_CONFLICT, 'data');
-        const next = structuredClone(data);
+        const next = { ...data, tabNames: { ...data.tabNames }, tabOrder: [...data.tabOrder] };
         if (deleting) {
           if (next.tabOrder.length === 1) return;
           next.tabOrder.splice(next.tabOrder.indexOf(id), 1);
