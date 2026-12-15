@@ -22,18 +22,18 @@
   const DOCK_SNAP = 6;
   const EDGES = ['left', 'right', 'top', 'bottom'];
   const DEFAULT_PANEL_TITLE = 'Bookmark';
+  // Original IDs still provide reset names and the tab order for v15/v16 imports.
   const DEFAULT_TAB_NAMES = { main: '主', raid: '副本' };
   const INTERFACE_OPTIONS = { hideLeftToolbar: '隱藏左工具欄', hideRightToolbar: '隱藏右工具欄' };
   const DIALOG_CONTROLS = 'input:not([disabled]),button:not([disabled]),[tabindex="0"]';
   const sharedDefaults = { panelWidth: 150, opacity: 100, idleSec: 5, idleMode: false, keymapEnabled: false, pinned: false,
     hideLeftToolbar: false, hideRightToolbar: false };
-  const state = { x: 50, y: 120, activeList: 'raid', dockEdge: null, collapsed: false, ...sharedDefaults };
+  const state = { x: 50, y: 120, dockEdge: null, collapsed: false, ...sharedDefaults };
   let data = {
-    tabOrder: Object.keys(DEFAULT_TAB_NAMES),
+    tabOrder: ['main'],
     panelTitle: DEFAULT_PANEL_TITLE,
-    tabNames: { ...DEFAULT_TAB_NAMES },
-    main: [{ name: '首頁', url: '#mypage', keymap: '' }],
-    raid: [{ name: 'EX+', url: '#quest/ex', keymap: '' }, { name: 'HELL', url: '#quest/hell', keymap: '' }]
+    tabNames: { main: DEFAULT_TAB_NAMES.main },
+    main: [{ name: '首頁', url: '#mypage', keymap: '' }]
   };
   let panel, settingsOpen = false, idleActive = false, hovering = false, drag = null;
   let idleTimer = null, idleDeadline = null, idleGeneration = 0, layoutFrame = 0, suppressClickUntil = 0;
@@ -192,6 +192,8 @@
   function load() {
     try { loadData(localStorage.getItem(DATA_KEY)); }
     catch (error) { blockData(error); }
+    // Preserve the previous fallback for existing lists with no saved selection.
+    state.activeList = data.tabOrder.includes('raid') ? 'raid' : data.tabOrder[0];
     try {
       const saved = localStorage.getItem(STATE_KEY);
       sanitizeState(saved === null ? readLegacy().state : JSON.parse(saved));
