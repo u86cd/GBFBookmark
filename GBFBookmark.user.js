@@ -42,7 +42,6 @@
   let dataSnapshot = null, dialogSnapshot = null;
   let dialogReturnFocus = null;
   let toolbarObserver = null;
-  let lastWidth = state.panelWidth, lastHeight = 0;
 
   function clearNotice(scope) {
     const notice = document.getElementById('gbf-notice');
@@ -299,7 +298,14 @@
     return true;
   }
 
-  // state.x/y are viewport coordinates for the EXPANDED panel, never the idle strip.
+  // Keep the requested position in state. Temporary size changes only affect display.
+  function fitPosition(x, y, maxX, maxY, edge) {
+    return {
+      x: edge === 'left' ? 0 : edge === 'right' ? maxX : clampValue(x, 0, maxX),
+      y: edge === 'top' ? 0 : edge === 'bottom' ? maxY : clampValue(y, 0, maxY)
+    };
+  }
+
   function layout() {
     if (!panel) return;
     const shell = panel.querySelector('.panel-shell');
@@ -311,18 +317,10 @@
     shell.style.maxHeight = Math.max(1, ch / scale) + 'px';
     const height = shell.getBoundingClientRect().height;
     const width = panelWidth * scale;
-    lastWidth = width; lastHeight = height;
-    if (!drag?.moved) {
-      state.x = clampValue(state.x, 0, Math.max(0, cw - width));
-      state.y = clampValue(state.y, 0, Math.max(0, ch - height));
-      if (state.dockEdge === 'left') state.x = 0;
-      if (state.dockEdge === 'right') state.x = Math.max(0, cw - width);
-      if (state.dockEdge === 'top') state.y = 0;
-      if (state.dockEdge === 'bottom') state.y = Math.max(0, ch - height);
-    }
+    let { x, y } = drag?.moved ? drag :
+      fitPosition(state.x, state.y, Math.max(0, cw - width), Math.max(0, ch - height), state.dockEdge);
     const collapsed = idleActive && !panelEngaged() && !interactionOpen();
     const vertical = state.dockEdge === 'left' || state.dockEdge === 'right';
-    let x = state.x, y = state.y;
     if (collapsed && state.dockEdge === 'right') x = Math.max(0, cw - IDLE_THIN * scale);
     if (collapsed && state.dockEdge === 'bottom') y = Math.max(0, ch - IDLE_THIN * scale);
     panel.style.width = (collapsed && vertical ? IDLE_THIN : panelWidth) + 'px';
@@ -354,11 +352,13 @@
     layoutFrame = requestAnimationFrame(() => { layoutFrame = 0; layout(); });
   }
 
-  function dockAfterDrag() {
-    const cw = document.documentElement.clientWidth, ch = document.documentElement.clientHeight;
-    state.dockEdge = state.x <= DOCK_SNAP ? 'left' :
-      state.x + lastWidth >= cw - DOCK_SNAP ? 'right' :
-      state.y <= DOCK_SNAP ? 'top' : state.y + lastHeight >= ch - DOCK_SNAP ? 'bottom' : null;
+  function dockAfterDrag({ x, y }) {
+    const { width, height } = panel.getBoundingClientRect();
+    const maxX = Math.max(0, document.documentElement.clientWidth - width);
+    const maxY = Math.max(0, document.documentElement.clientHeight - height);
+    state.dockEdge = x <= DOCK_SNAP ? 'left' : x >= maxX - DOCK_SNAP ? 'right' :
+      y <= DOCK_SNAP ? 'top' : y >= maxY - DOCK_SNAP ? 'bottom' : null;
+    Object.assign(state, fitPosition(x, y, maxX, maxY, state.dockEdge));
   }
 
   function interactionOpen() {
@@ -1135,7 +1135,7 @@
     showList();
   }
 
-  let scrollBeforeSettings = 0, positionBeforeSettings = null;
+  let scrollBeforeSettings = 0;
   function toggleSettings(el) {
     wake();
     const content = el.querySelector('.panel-content');
@@ -1145,15 +1145,12 @@
     if (!settingsOpen) {
       cancelSort();
       box.replaceChildren();
-      if (positionBeforeSettings) Object.assign(state, positionBeforeSettings);
-      positionBeforeSettings = null;
       layout();
       content.scrollTop = scrollBeforeSettings;
       startIdleTimer();
       return;
     }
     scrollBeforeSettings = content.scrollTop;
-    positionBeforeSettings = { x: state.x, y: state.y };
     box.innerHTML = `
       <div class="item add-action" id="gbf-add-separator">＋ 新增分割線</div>
       <div class="settings-controls">
@@ -1254,9 +1251,8 @@
       if (!drag) return;
       const completed = drag; drag = null;
       if (completed.moved) {
-        positionBeforeSettings = null;
         suppressClickUntil = Date.now() + 250;
-        dockAfterDrag();
+        dockAfterDrag(completed);
       }
       if (el.hasPointerCapture(completed.id)) el.releasePointerCapture(completed.id);
       document.body.style.userSelect = completed.userSelect;
@@ -1277,7 +1273,8 @@
         return;
       }
       if (state.pinned) return;
-      drag = { id: event.pointerId, px: event.clientX, py: event.clientY, x: state.x, y: state.y,
+      const { x, y } = el.getBoundingClientRect();
+      drag = { id: event.pointerId, px: event.clientX, py: event.clientY, startX: x, startY: y,
         moved: false, userSelect: document.body.style.userSelect };
     });
     window.addEventListener('pointermove', event => {
@@ -1287,7 +1284,7 @@
       const dx = event.clientX - drag.px, dy = event.clientY - drag.py;
       if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
       if (!drag.moved) { drag.moved = true; el.setPointerCapture(event.pointerId); document.body.style.userSelect = 'none'; }
-      state.x = drag.x + dx; state.y = drag.y + dy;
+      drag.x = drag.startX + dx; drag.y = drag.startY + dy;
       layout();
     });
     window.addEventListener('pointerup', event => {
