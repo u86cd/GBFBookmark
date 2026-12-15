@@ -345,8 +345,7 @@
     };
   }
 
-  function layout() {
-    if (!panel) return;
+  function measureLayout() {
     const shell = panel.querySelector('.panel-shell');
     const rect = shell.getBoundingClientRect();
     const scale = rect.width / shell.offsetWidth || 1;
@@ -356,19 +355,18 @@
     shell.style.maxHeight = Math.max(1, ch / scale) + 'px';
     const height = shell.getBoundingClientRect().height;
     const width = panelWidth * scale;
-    let { x, y } = drag?.moved ? drag :
-      fitPosition(state.x, state.y, Math.max(0, cw - width), Math.max(0, ch - height), state.dockEdge);
-    const collapsed = idleActive && !panelEngaged() && !interactionOpen();
-    const vertical = state.dockEdge === 'left' || state.dockEdge === 'right';
-    if (collapsed && state.dockEdge === 'right') x = Math.max(0, cw - IDLE_THIN * scale);
-    if (collapsed && state.dockEdge === 'bottom') y = Math.max(0, ch - IDLE_THIN * scale);
-    panel.style.width = (collapsed && vertical ? IDLE_THIN : panelWidth) + 'px';
-    panel.style.height = (collapsed && !vertical ? IDLE_THIN : height / scale) + 'px';
     panel.style.transform = 'none';
     panel.style.left = '0px'; panel.style.top = '0px';
     const origin = panel.getBoundingClientRect();
+    return { shell, scale, cw, ch, width, height, origin };
+  }
+
+  function updatePosition({ x, y }, { scale, origin }) {
     panel.style.left = (x - origin.left) / scale + 'px';
     panel.style.top = (y - origin.top) / scale + 'px';
+  }
+
+  function updateAppearance(shell, collapsed) {
     panel.style.opacity = state.opacity / 100;
     panel.style.visibility = 'visible';
     panel.className = collapsed && state.dockEdge ? 'idle-' + state.dockEdge : '';
@@ -384,6 +382,28 @@
     shell.setAttribute('aria-hidden', String(collapsed));
     // Persist what is visible, including temporary hover/focus expansion.
     if (state.collapsed !== collapsed) { state.collapsed = collapsed; saveState({ collapsed }); }
+  }
+
+  function layout() {
+    if (!panel) return;
+    const metrics = measureLayout();
+    const { shell, scale, cw, ch, width, height } = metrics;
+    if (drag) {
+      cancelAnimationFrame(drag.frame);
+      drag.frame = 0;
+      drag.metrics = metrics;
+    }
+    const position = drag?.moved ? drag :
+      fitPosition(state.x, state.y, Math.max(0, cw - width), Math.max(0, ch - height), state.dockEdge);
+    const collapsed = idleActive && !panelEngaged() && !interactionOpen();
+    const vertical = state.dockEdge === 'left' || state.dockEdge === 'right';
+    if (collapsed && state.dockEdge === 'right') position.x = Math.max(0, cw - IDLE_THIN * scale);
+    if (collapsed && state.dockEdge === 'bottom') position.y = Math.max(0, ch - IDLE_THIN * scale);
+    panel.style.width = (collapsed && vertical ? IDLE_THIN : width / scale) + 'px';
+    panel.style.height = (collapsed && !vertical ? IDLE_THIN : height / scale) + 'px';
+    updatePosition(position, metrics);
+    updateAppearance(shell, collapsed);
+    return metrics;
   }
 
   function scheduleLayout() {
@@ -426,7 +446,7 @@
       idleTimer = null; startIdleTimer();
     }, remaining);
   }
-  function wake() { clearIdleTimer(); idleActive = false; layout(); }
+  function wake() { clearIdleTimer(); idleActive = false; return layout(); }
   function toggleIdleMode() {
     saveState({ idleMode: !state.idleMode, collapsed: false });
   }
@@ -1287,10 +1307,16 @@
       endDrag();
       saveState({ pinned: !state.pinned }); startIdleTimer();
     });
-    function endDrag() {
+    function endDrag(event) {
       if (!drag) return;
       const completed = drag; drag = null;
       if (completed.moved) {
+        cancelAnimationFrame(completed.frame);
+        if (event) {
+          completed.x = completed.startX + event.clientX - completed.px;
+          completed.y = completed.startY + event.clientY - completed.py;
+        }
+        updatePosition(completed, completed.metrics);
         suppressClickUntil = Date.now() + 250;
         dockAfterDrag(completed);
       }
@@ -1304,7 +1330,7 @@
     el.addEventListener('pointerdown', event => {
       if (event.button !== 0 || !event.isPrimary || event.target.closest('input,button,select,textarea,.settings')) return;
       if (sorting || drag) return;
-      wake();
+      const metrics = wake();
       // Focus remains available for keyboard users; mouse clicks must not pin the panel open.
       if (el.contains(document.activeElement)) document.activeElement.blur();
       event.preventDefault();
@@ -1315,7 +1341,7 @@
       if (state.pinned) return;
       const { x, y } = el.getBoundingClientRect();
       drag = { id: event.pointerId, px: event.clientX, py: event.clientY, startX: x, startY: y,
-        moved: false, userSelect: document.body.style.userSelect };
+        moved: false, metrics, frame: 0, userSelect: document.body.style.userSelect };
     });
     window.addEventListener('pointermove', event => {
       if (event.pointerId === sorting?.id) return moveSort(event);
@@ -1325,11 +1351,15 @@
       if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
       if (!drag.moved) { drag.moved = true; el.setPointerCapture(event.pointerId); document.body.style.userSelect = 'none'; }
       drag.x = drag.startX + dx; drag.y = drag.startY + dy;
-      layout();
+      if (drag.frame || layoutFrame) return;
+      drag.frame = requestAnimationFrame(() => {
+        drag.frame = 0;
+        if (!layoutFrame) updatePosition(drag, drag.metrics);
+      });
     });
     window.addEventListener('pointerup', event => {
       if (event.pointerId === sorting?.id) finishSort(event);
-      if (event.pointerId === drag?.id) endDrag();
+      if (event.pointerId === drag?.id) endDrag(event);
     });
     function cancelPointer(event) {
       if (event.pointerId === sorting?.id) cancelSort();
