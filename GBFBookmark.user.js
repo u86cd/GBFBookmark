@@ -552,7 +552,7 @@
     });
     const add = document.createElement('div');
     add.className = 'item add-btn add-action'; add.textContent = '＋ 新增書籤'; makeAction(add);
-    add.onclick = () => { if (Date.now() >= suppressClickUntil) showAddDialog(el); };
+    add.onclick = () => { if (Date.now() >= suppressClickUntil) showAddDialog(); };
     box.appendChild(add);
     const tabs = el.querySelector('.tabs');
     if (tabs.children.length !== data.tabOrder.length || data.tabOrder.some((id,i) => tabs.children[i].dataset.tab !== id)) {
@@ -601,7 +601,7 @@
     const returnTarget = tabName ? panelEl.querySelector('[data-tab="' + tabName + '"]') : panel.querySelector('.title');
     if (tabName) menu.querySelector('#ctx-rename').onclick = () => { removeCtxMenu(); showRenameDialog(tabName, returnTarget); };
     else {
-      menu.querySelector('#ctx-edit').onclick = () => { removeCtxMenu(); showEditDialog(idx, panelEl); };
+      menu.querySelector('#ctx-edit').onclick = () => { removeCtxMenu(); showEditDialog(idx); };
       const bookmark = e.currentTarget;
       menu.querySelector('#ctx-del').onclick = () => { removeCtxMenu(); showDeleteDialog(listName, idx, expected, bookmark); };
     }
@@ -623,11 +623,10 @@
     overlay.firstElementChild.insertAdjacentHTML('beforeend', `
       <div id="gbf-delete-message" style="max-width:320px;overflow-wrap:anywhere">確定要刪除${esc(label)}嗎？<br>此操作無法復原。</div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-        <button type="button" id="gbf-d-cancel" class="gbf-dialog-close" style="margin:0">取消</button>
+        <button type="button" id="gbf-d-cancel" data-dialog-close class="gbf-dialog-close" style="margin:0">取消</button>
         <button type="button" id="gbf-d-delete" class="gbf-dialog-close" style="margin:0;background:#b32626;border-color:#b32626">刪除</button>
       </div>`);
     const cancel = overlay.querySelector('#gbf-d-cancel');
-    cancel.onclick = removeDialog;
     overlay.querySelector('#gbf-d-delete').onclick = () => {
       const next = structuredClone(original);
       next[listName].splice(idx, 1);
@@ -647,7 +646,7 @@
 
   function showRenameDialog(tabName, returnFocus) {
     const expected = dataSnapshot;
-    showDialog({ title: '自定義標籤名', name: data.tabNames[tabName], nameOnly: true, returnFocus,
+    showDialog({ title: '自定義標籤名', name: data.tabNames[tabName], nameLabel: '標籤名', returnFocus,
       emptyHint: DEFAULT_TAB_NAMES[tabName] ? '留空恢復預設名稱' : '請輸入標籤名',
       onConfirm(name) {
         if (!name && !DEFAULT_TAB_NAMES[tabName]) return notify('請輸入標籤名。', 'input');
@@ -659,7 +658,7 @@
 
   function showTitleDialog(returnFocus) {
     const expected = dataSnapshot;
-    showDialog({ title: '自定義標題', name: data.panelTitle, nameOnly: true, nameLabel: '標題',
+    showDialog({ title: '自定義標題', name: data.panelTitle, nameLabel: '標題',
       emptyHint: '留空恢復預設標題 ' + DEFAULT_PANEL_TITLE, returnFocus,
       onConfirm(name) {
         const next = structuredClone(data);
@@ -671,7 +670,7 @@
   function showSeparatorDialog(idx = -1) {
     const list = state.activeList, expected = dataSnapshot;
     showDialog({ title: idx < 0 ? '新增分割線' : '編輯分割線', name: data[list][idx]?.name ?? '',
-      nameOnly: true, nameLabel: '名稱', emptyHint: '留空只顯示一條細線',
+      emptyHint: '留空只顯示一條細線',
       onConfirm(name) {
         if (!data[list]) return notify(TAB_CONFLICT, 'data');
         const next = structuredClone(data);
@@ -682,11 +681,11 @@
       } });
   }
 
-  function showEditDialog(idx, panelEl) {
+  function showEditDialog(idx) {
     const listName = state.activeList, item = data[listName][idx], expected = dataSnapshot;
     if (!item) return;
     if (item.type === 'separator') return showSeparatorDialog(idx);
-    showDialog({ title: '編輯書籤', ...item,
+    showDialog({ title: '編輯書籤', name: item.name, bookmark: item,
       onConfirm(name, url, keymap, backgroundColor) {
         if (!data[listName]) return notify(TAB_CONFLICT, 'data');
         if (!validateKeymap(keymap, listName, idx)) return false;
@@ -694,9 +693,9 @@
         return saveData(next, expected);
       } });
   }
-  function showAddDialog(panelEl) {
+  function showAddDialog() {
     const listName = state.activeList, expected = dataSnapshot;
-    showDialog({ title: '新增書籤', name: document.title || '', url: location.hash || location.href,
+    showDialog({ title: '新增書籤', name: document.title || '', bookmark: { url: location.hash || location.href },
       onConfirm(name, url, keymap, backgroundColor) {
         if (!data[listName]) return notify(TAB_CONFLICT, 'data');
         if (!validateKeymap(keymap, listName)) return false;
@@ -719,7 +718,9 @@
       'display:flex;align-items:center;justify-content:center;';
     overlay.innerHTML = `<div><div style="font-weight:bold;margin-bottom:12px;font-size:14px;">${esc(title)}</div></div>`;
     document.documentElement.appendChild(overlay);
-    overlay.addEventListener('click', event => { if (event.target === overlay) removeDialog(); });
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay || event.target.closest('[data-dialog-close]')) removeDialog();
+    });
     overlay.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (canClose()) removeDialog(); }
       if (event.key !== 'Tab') return;
@@ -732,21 +733,44 @@
     return overlay;
   }
 
-  function showDialog({ title, name, url = '', keymap = '', backgroundColor = '', onConfirm, nameOnly = false, returnFocus,
-    nameLabel = nameOnly ? '標籤名' : '名稱', emptyHint = '留空恢復預設名稱' }) {
-    let awaitingKey = false, capturedMouse = false;
-    const overlay = createDialog(title, returnFocus, () => !awaitingKey);
+  function showDialog({ title, name, nameLabel = '名稱', emptyHint, bookmark, onConfirm, returnFocus }) {
+    const overlay = createDialog(title, returnFocus);
     dialogSnapshot = dataSnapshot;
-    overlay.firstElementChild.insertAdjacentHTML('beforeend', `
+    const box = overlay.firstElementChild;
+    box.insertAdjacentHTML('beforeend', `
         <div style="margin-bottom:8px;">
           <div style="margin-bottom:4px;color:#aaa;font-size:11px;">${esc(nameLabel)}</div>
-          <input id="gbf-d-name" type="text" value="${esc(name)}"
+          <input id="gbf-d-name" type="text" aria-label="${esc(nameLabel)}" value="${esc(name)}"
             style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
             border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;">
-        </div>
+        </div>`);
+    const nameInput = box.querySelector('#gbf-d-name');
+    if (emptyHint) {
+      const hint = document.createElement('div');
+      hint.textContent = emptyHint;
+      hint.style.cssText = 'margin-top:6px;color:#aaa;font-size:11px;';
+      nameInput.after(hint);
+    }
+    const submit = bookmark ? addBookmarkFields(overlay, nameInput, bookmark, onConfirm) : onConfirm;
+    box.insertAdjacentHTML('beforeend', `
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button id="gbf-d-cancel" data-dialog-close style="padding:5px 12px;border:1px solid #555;border-radius:4px;
+            background:#333;color:#fff;cursor:pointer;font-size:12px;">取消</button>
+          <button id="gbf-d-ok" style="padding:5px 12px;border:none;border-radius:4px;
+            background:#00bfff;color:#000;cursor:pointer;font-weight:bold;font-size:12px;">確定</button>
+        </div>`);
+    box.querySelector('#gbf-d-ok').onclick = () => {
+      if (submit(nameInput.value.trim())) removeDialog();
+    };
+    overlay.addEventListener('contextmenu', event => event.preventDefault());
+    nameInput.focus(); nameInput.select();
+  }
+
+  function addBookmarkFields(overlay, nameInput, { url, keymap = '', backgroundColor = '' }, onConfirm) {
+    overlay.firstElementChild.insertAdjacentHTML('beforeend', `
         <div style="margin-bottom:12px;">
           <div style="margin-bottom:4px;color:#aaa;font-size:11px;">網址</div>
-          <input id="gbf-d-url" type="text" value="${esc(url)}"
+          <input id="gbf-d-url" aria-label="網址" type="text" value="${esc(url)}"
             style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
             border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;">
           <div id="gbf-d-fill" style="margin-top:4px;font-size:11px;color:#00bfff;cursor:pointer;">
@@ -755,67 +779,36 @@
         </div>
         <div style="margin-bottom:12px;">
           <div id="gbf-keymap-status" style="margin-bottom:4px;color:#aaa;font-size:11px;">${keymapStatus()}</div>
-          <input id="gbf-d-key" type="text" value="${esc(bindingLabel(keymap))}" readonly
+          <input id="gbf-d-key" aria-label="按鍵映射" type="text" value="${esc(bindingLabel(keymap))}" readonly
             placeholder="點擊後按鍵"
             style="width:74px;height:30px;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
             border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;cursor:pointer;text-align:center;">
           <div id="gbf-d-key-clear" style="margin-top:4px;font-size:11px;color:#aaa;cursor:pointer;">
             清空映射
           </div>
-        </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;">
-          <button id="gbf-d-cancel" style="padding:5px 12px;border:1px solid #555;border-radius:4px;
-            background:#333;color:#fff;cursor:pointer;font-size:12px;">取消</button>
-          <button id="gbf-d-ok" style="padding:5px 12px;border:none;border-radius:4px;
-            background:#00bfff;color:#000;cursor:pointer;font-weight:bold;font-size:12px;">確定</button>
         </div>`);
-    const ni = overlay.querySelector('#gbf-d-name');
-    const ui = overlay.querySelector('#gbf-d-url');
-    const ki = overlay.querySelector('#gbf-d-key');
-    const kc = overlay.querySelector('#gbf-d-key-clear');
-    if (!nameOnly) {
-      const colors = { 紅色: '#a83c49', 橙色: '#ea9042', 黃色: '#edce52', 綠色: '#287953', 藍色: '#3064ac', 紫色: '#8054a8' };
-      const group = document.createElement('div');
-      group.className = 'gbf-colors';
-      group.setAttribute('role', 'group');
-      group.setAttribute('aria-label', '書籤背景色');
-      group.innerHTML = `<div>書籤背景色</div>
-        <label><input type="color" id="gbf-d-color" aria-label="自訂背景色">自訂</label>
-        <button type="button" id="gbf-d-reset-color">恢復預設</button>`;
-      const picker = group.querySelector('input');
-      const reset = group.querySelector('button');
-      for (const [label, value] of Object.entries(colors)) {
-        const swatch = document.createElement('button');
-        swatch.type = 'button';
-        swatch.title = label;
-        swatch.setAttribute('aria-label', label);
-        swatch.value = value;
-        applyBookmarkColor(swatch, value);
-        swatch.onclick = () => selectColor(value);
-        group.insertBefore(swatch, picker.parentElement);
-      }
-      function selectColor(value) {
-        backgroundColor = value;
-        picker.value = value || '#555555';
-        for (const button of group.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.value === value));
-      }
-      picker.oninput = () => selectColor(picker.value);
-      reset.onclick = () => selectColor('');
-      selectColor(backgroundColor);
-      ui.parentElement.after(group);
-    }
-    let keyValue = keymap || '';
-    overlay.querySelector('#gbf-d-fill').onclick   = () => { ni.value = document.title||''; ui.value = location.hash||location.href; };
-    ki.onclick = () => {
-      awaitingKey = true;
-      ki.value = '等待輸入...';
-      ki.style.color = '#00bfff';
-      ki.focus();
+    const urlInput = overlay.querySelector('#gbf-d-url');
+    const fill = overlay.querySelector('#gbf-d-fill');
+    const keyInput = overlay.querySelector('#gbf-d-key');
+    const clearKey = overlay.querySelector('#gbf-d-key-clear');
+    const selectedColor = addColorPicker(urlInput.parentElement, backgroundColor);
+    fill.onclick = () => {
+      nameInput.value = document.title || '';
+      urlInput.value = location.hash || location.href;
     };
-    kc.onclick = () => {
-      keyValue = '';
-      ki.value = '';
-      ki.style.color = '#fff';
+    makeAction(fill);
+    makeAction(clearKey);
+    let awaitingKey = false, capturedMouse = false;
+    keyInput.onclick = () => {
+      awaitingKey = true;
+      keyInput.value = '等待輸入...';
+      keyInput.style.color = '#00bfff';
+      keyInput.focus();
+    };
+    clearKey.onclick = () => {
+      keymap = '';
+      keyInput.value = '';
+      keyInput.style.color = '#fff';
       awaitingKey = false;
     };
     const capture = e => {
@@ -823,11 +816,11 @@
       e.preventDefault();
       e.stopPropagation();
       const text = describeBinding(e);
-      if (!text) { ki.value = '請按單鍵'; return; }
+      if (!text) { keyInput.value = '請按單鍵'; return; }
       capturedMouse = e.type === 'mousedown' && e.button === 0;
-      keyValue = text;
-      ki.value = bindingLabel(text);
-      ki.style.color = '#fff';
+      keymap = text;
+      keyInput.value = bindingLabel(text);
+      keyInput.style.color = '#fff';
       awaitingKey = false;
     };
     overlay.addEventListener('keydown', capture, true);
@@ -835,26 +828,45 @@
     overlay.addEventListener('click', event => {
       if (capturedMouse) { capturedMouse = false; event.preventDefault(); event.stopImmediatePropagation(); }
     }, true);
-    overlay.addEventListener('contextmenu', event => event.preventDefault());
-    [ni, ui, ki].forEach((input, index) => input.setAttribute('aria-label', [nameLabel, '網址', '按鍵映射'][index]));
-    makeAction(overlay.querySelector('#gbf-d-fill'));
-    makeAction(kc);
-    overlay.querySelector('#gbf-d-cancel').onclick = removeDialog;
-    overlay.querySelector('#gbf-d-ok').onclick     = () => {
-      const n=ni.value.trim(), u=ui.value.trim();
-      if (nameOnly) { if (onConfirm(n)) removeDialog(); return; }
-      if (!n || !u) return notify('請填寫名稱和網址。', 'input');
-      if (!safeURL(u)) return notify('僅支援 HTTP(S)、相對網址或 # 遊戲路徑。', 'input');
-      if (onConfirm(n, u, keyValue.trim(), backgroundColor)) removeDialog();
+    return name => {
+      const address = urlInput.value.trim();
+      if (!name || !address) return notify('請填寫名稱和網址。', 'input');
+      if (!safeURL(address)) return notify('僅支援 HTTP(S)、相對網址或 # 遊戲路徑。', 'input');
+      return onConfirm(name, address, keymap.trim(), selectedColor());
     };
-    if (nameOnly) {
-      ui.parentElement.remove(); ki.parentElement.remove();
-      const hint = document.createElement('div'); hint.textContent = emptyHint;
-      hint.style.cssText = 'margin-top:6px;color:#aaa;font-size:11px;'; ni.after(hint);
-      overlay.querySelector('#gbf-d-cancel').textContent = '取消';
-      overlay.querySelector('#gbf-d-ok').textContent = '確定';
+  }
+
+  function addColorPicker(urlField, backgroundColor) {
+    const colors = { 紅色: '#a83c49', 橙色: '#ea9042', 黃色: '#edce52', 綠色: '#287953', 藍色: '#3064ac', 紫色: '#8054a8' };
+    const group = document.createElement('div');
+    group.className = 'gbf-colors';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', '書籤背景色');
+    group.innerHTML = `<div>書籤背景色</div>
+      <label><input type="color" id="gbf-d-color" aria-label="自訂背景色">自訂</label>
+      <button type="button" id="gbf-d-reset-color">恢復預設</button>`;
+    const picker = group.querySelector('input');
+    const reset = group.querySelector('button');
+    for (const [label, value] of Object.entries(colors)) {
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.title = label;
+      swatch.setAttribute('aria-label', label);
+      swatch.value = value;
+      applyBookmarkColor(swatch, value);
+      swatch.onclick = () => selectColor(value);
+      group.insertBefore(swatch, picker.parentElement);
     }
-    ni.focus(); ni.select();
+    function selectColor(value) {
+      backgroundColor = value;
+      picker.value = value || '#555555';
+      for (const button of group.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.value === value));
+    }
+    picker.oninput = () => selectColor(picker.value);
+    reset.onclick = () => selectColor('');
+    selectColor(backgroundColor);
+    urlField.after(group);
+    return () => backgroundColor;
   }
   function removeDialog() {
     const overlay = document.getElementById('gbf-dialog-overlay');
@@ -1033,7 +1045,7 @@
       box.appendChild(row);
     }
     const close = document.createElement('button');
-    close.type = 'button'; close.className = 'gbf-dialog-close'; close.textContent = '關閉'; close.onclick = removeDialog;
+    close.type = 'button'; close.className = 'gbf-dialog-close'; close.textContent = '關閉'; close.toggleAttribute('data-dialog-close', true);
     box.appendChild(close);
     applyToolbarVisibility();
     box.querySelector('input').focus();
@@ -1052,7 +1064,7 @@
       editing = false;
       clearNotice('input');
       box.innerHTML = `<strong>管理標籤</strong><div class="tab-list"></div>
-        <div class="tab-actions"><button id="gbf-tab-add">＋ 新增標籤</button><button id="gbf-tab-close">關閉</button></div>`;
+        <div class="tab-actions"><button id="gbf-tab-add">＋ 新增標籤</button><button id="gbf-tab-close" data-dialog-close>關閉</button></div>`;
       const list = box.querySelector('.tab-list');
       data.tabOrder.forEach((id, i) => {
         const row = document.createElement('div');
@@ -1074,7 +1086,6 @@
       };
       const add = box.querySelector('#gbf-tab-add');
       add.onclick = () => edit();
-      box.querySelector('#gbf-tab-close').onclick = removeDialog;
       add.focus({ preventScroll: true });
     }
     function edit(id, deleting = false) {
