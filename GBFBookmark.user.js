@@ -38,7 +38,8 @@
   let panel, settingsOpen = false, idleActive = false, hovering = false, drag = null;
   let idleTimer = null, idleDeadline = null, idleGeneration = 0, layoutFrame = 0, suppressClickUntil = 0;
   let windowFocused = document.hasFocus();
-  let storageBlocked = false, dataSnapshot = null, dialogSnapshot = null;
+  // Only a fully readable, persisted snapshot can authorize a bookmark write.
+  let dataSnapshot = null, dialogSnapshot = null;
   let dialogReturnFocus = null;
   let toolbarObserver = null;
   let lastWidth = state.panelWidth, lastHeight = 0;
@@ -82,33 +83,42 @@
 
   function normalizeData(value, legacy = false) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('書籤資料格式錯誤');
-    const tabOrder = legacy ? Object.keys(DEFAULT_TAB_NAMES) : value.tabOrder;
-    if (!Array.isArray(tabOrder) || !tabOrder.length || new Set(tabOrder).size !== tabOrder.length ||
-        tabOrder.some(id => typeof id !== 'string' || !/^(main|raid|tab_\d+)$/.test(id))) throw new Error('標籤順序格式錯誤');
+    const isTab = id => typeof id === 'string' && /^(main|raid|tab_\d+)$/.test(id);
+    const order = legacy ? Object.keys(DEFAULT_TAB_NAMES) : Array.isArray(value.tabOrder) ? value.tabOrder : [];
+    const ids = new Set(order.filter(isTab));
+    const lists = Object.keys(value).filter(isTab);
+    let incomplete = !ids.size || ids.size !== order.length || lists.some(id => !ids.has(id));
+    const tabOrder = ids.size ? [...ids] : lists;
+    if (!tabOrder.length) throw new Error('標籤順序格式錯誤');
     const result = { tabOrder, tabNames: {},
       panelTitle: typeof value.panelTitle === 'string' && value.panelTitle.trim() ? value.panelTitle.trim() : DEFAULT_PANEL_TITLE };
     for (const list of tabOrder) {
       const name = value.tabNames?.[list];
       result.tabNames[list] = typeof name === 'string' && name.trim() ? name.trim() : DEFAULT_TAB_NAMES[list];
-      if (!result.tabNames[list] || (!legacy && !Array.isArray(value[list]))) throw new Error('標籤資料格式錯誤');
+      if (!result.tabNames[list]) { incomplete = true; result.tabNames[list] = list; }
       result[list] = [];
-      if (!Array.isArray(value[list])) continue;
+      if (!Array.isArray(value[list])) {
+        if (!legacy || list in value) incomplete = true;
+        continue;
+      }
       for (const item of value[list]) {
-        if (typeof item?.name !== 'string') continue;
+        if (typeof item?.name !== 'string') { incomplete = true; continue; }
         if (item.type === 'separator') {
           result[list].push({ type: 'separator', name: item.name.trim() });
-        } else if (typeof item.url === 'string') {
+        } else if (item.type === undefined && typeof item.url === 'string' && item.url.trim()) {
+          if (item.keymap !== undefined && typeof item.keymap !== 'string') incomplete = true;
           result[list].push({ name: item.name, url: item.url, keymap: typeof item.keymap === 'string' ? item.keymap : '',
             ...bookmarkColor(item.backgroundColor) });
-        }
+        } else incomplete = true;
       }
     }
-    return result;
+    return { result, incomplete };
   }
 
   function clampValue(value, min, max) { return Math.min(Math.max(value, min), max); }
   function sanitizeState(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    if (value === undefined) return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('設定資料格式錯誤');
     for (const key of ['x', 'y']) if (Number.isFinite(value[key])) state[key] = value[key];
     if (value.activeList !== undefined) state.activeList = data.tabOrder.includes(value.activeList) ? value.activeList : data.tabOrder[0];
     state.dockEdge = value.docked === false ? null : EDGES.includes(value.dockEdge) ? value.dockEdge : null;
@@ -116,31 +126,49 @@
     state.collapsed = value.collapsed === true && state.idleMode && !!state.dockEdge;
   }
 
+  function readLegacy() {
+    const legacy = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('舊書籤資料格式錯誤');
+    return legacy;
+  }
+
+  function loadData(raw) {
+    const previous = raw === null ? localStorage.getItem(PREVIOUS_DATA_KEY) : null;
+    const source = raw ?? previous;
+    const value = source === null ? readLegacy().data : JSON.parse(source);
+    if (value !== undefined) {
+      const { result, incomplete } = normalizeData(value, raw === null);
+      data = result;
+      if (incomplete) throw new Error('部分書籤、分割線或標籤清單無法完整讀取');
+    }
+    // Keep earlier versions untouched so their two-tab writers cannot erase custom tabs.
+    const snapshot = raw ?? JSON.stringify(data);
+    if (raw === null) localStorage.setItem(DATA_KEY, snapshot);
+    dataSnapshot = snapshot;
+    clearNotice('data-read');
+  }
+
+  function blockData(error) {
+    dataSnapshot = null;
+    notify('書籤暫停保存，原始資料已保留：' + error.message, 'data-read');
+  }
+
   function load() {
+    try { loadData(localStorage.getItem(DATA_KEY)); }
+    catch (error) { blockData(error); }
     try {
-      const savedData = localStorage.getItem(DATA_KEY), savedState = localStorage.getItem(STATE_KEY);
-      const source = savedData ?? localStorage.getItem(PREVIOUS_DATA_KEY);
-      if (source !== null) data = normalizeData(JSON.parse(source), savedData === null);
-      if (savedState !== null) sanitizeState(JSON.parse(savedState));
-      if (source === null || savedState === null) {
-        const legacyRaw = localStorage.getItem(KEY);
-        const legacy = legacyRaw === null ? {} : JSON.parse(legacyRaw);
-        if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('舊書籤資料格式錯誤');
-        if (source === null && legacy.data !== undefined) data = normalizeData(legacy.data, true);
-        if (savedState === null) sanitizeState(legacy.state);
-      }
-      // Keep earlier versions untouched so their two-tab writers cannot erase custom tabs.
-      dataSnapshot = savedData ?? JSON.stringify(data);
-      if (savedData === null) localStorage.setItem(DATA_KEY, dataSnapshot);
-      if (savedState === null) localStorage.setItem(STATE_KEY, JSON.stringify(state));
+      const saved = localStorage.getItem(STATE_KEY);
+      sanitizeState(saved === null ? readLegacy().state : JSON.parse(saved));
+      if (saved === null) localStorage.setItem(STATE_KEY, JSON.stringify(state));
     } catch (error) {
-      storageBlocked = true;
-      notify('讀取或遷移失敗，原始資料已保留，暫停保存：' + error.message);
+      notify('面板設定暫停保存：' + error.message, 'state-read');
     }
   }
 
   function readStoredState() {
-    const value = JSON.parse(localStorage.getItem(STATE_KEY) ?? '{}');
+    const raw = localStorage.getItem(STATE_KEY);
+    if (raw === null) throw new Error('設定資料不存在，請重新載入');
+    const value = JSON.parse(raw);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('設定資料格式錯誤');
     return value;
   }
@@ -188,12 +216,12 @@
   }
 
   function saveState(change, scope = 'state') {
-    if (storageBlocked) return notify('資料讀取失敗，暫時無法保存。原始資料未被覆蓋。');
     let next;
-    try {
-      next = { ...readStoredState(), ...change };
-      localStorage.setItem(STATE_KEY, JSON.stringify(next));
-    } catch (error) { return notify('設定保存失敗：' + error.message, scope); }
+    try { next = { ...readStoredState(), ...change }; }
+    catch (error) { return notify('面板設定暫停保存：' + error.message, 'state-read'); }
+    clearNotice('state-read');
+    try { localStorage.setItem(STATE_KEY, JSON.stringify(next)); }
+    catch (error) { return notify('設定保存失敗：' + error.message, scope); }
     clearNotice(scope);
     syncSettings(next);
     return true;
@@ -203,9 +231,9 @@
   const TAB_CONFLICT = '其他分頁已修改標籤或書籤，請取消後重新選擇。';
   let refreshTabManager = null;
   function saveData(next, expected, action = 'edit') {
-    if (storageBlocked) return notify('資料讀取失敗，暫時無法保存。原始資料未被覆蓋。');
+    if (dataSnapshot === null) return notify('書籤資料無法完整讀取，暫停保存。原始資料未被覆蓋。', 'data-read');
     try {
-      if (localStorage.getItem(DATA_KEY) !== expected) {
+      if (expected !== dataSnapshot || localStorage.getItem(DATA_KEY) !== expected) {
         if (action === 'tabs') return notify(TAB_CONFLICT, 'data');
         if (action === 'sort') return notify(SORT_CONFLICT, 'data');
         if (action === 'deleteSeparator') return notify('其他分頁已修改清單，未執行刪除。請重新選擇分割線。', 'data');
@@ -230,9 +258,16 @@
   function bindStorage() {
     window.addEventListener('storage', event => {
       if (event.storageArea !== localStorage || ![DATA_KEY, STATE_KEY, null].includes(event.key)) return;
-      try {
-        if (event.key === STATE_KEY || event.key === null) syncSettings(readStoredState());
+      if (event.key === STATE_KEY || event.key === null) {
+        try {
+          syncSettings(readStoredState());
+          clearNotice('state-read');
+        } catch (error) {
+          notify('面板設定暫停保存：' + error.message, 'state-read');
+        }
         if (event.key === STATE_KEY) return;
+      }
+      try {
         const raw = localStorage.getItem(DATA_KEY);
         if (sorting && raw !== sorting.expected) {
           cancelSort();
@@ -240,13 +275,12 @@
         }
         if (raw === dataSnapshot && raw !== null) return;
         if (raw === null) throw new Error('書籤資料已被移除，請重新載入');
-        data = normalizeData(JSON.parse(raw));
-        dataSnapshot = raw;
-        removeCtxMenu();
-        render(panel);
-        refreshTabManager?.();
-        if (dialogSnapshot !== null) notify('其他分頁已修改書籤。目前輸入已保留，請關閉後重新開啟編輯。', 'data');
-      } catch (error) { storageBlocked = true; notify('同步失敗，暫停保存：' + error.message); }
+        loadData(raw);
+      } catch (error) { blockData(error); }
+      removeCtxMenu();
+      render(panel);
+      refreshTabManager?.();
+      if (dataSnapshot !== null && dialogSnapshot !== null) notify('其他分頁已修改書籤。目前輸入已保留，請關閉後重新開啟編輯。', 'data');
     });
   }
 
