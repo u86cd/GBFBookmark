@@ -13,7 +13,7 @@
 
   if (document.getElementById('gbf-panel')) return;
 
-  const KEY = 'gbf-panel-v15';
+  const LEGACY_KEY = 'gbf-panel-v15';
   const PREVIOUS_DATA_KEY = 'gbf-panel-v16-data';
   const DATA_KEY = 'gbf-panel-v17-data';
   const STATE_KEY = 'gbf-panel-v16-state';
@@ -39,7 +39,7 @@
   let idleTimer = null, idleDeadline = null, idleGeneration = 0, layoutFrame = 0, suppressClickUntil = 0;
   let windowFocused = document.hasFocus();
   // Only a fully readable, persisted snapshot can authorize a bookmark write.
-  let dataSnapshot = null, dialogSnapshot = null;
+  let dataSnapshot = null;
   let mouseConflicts = [];
   let dialogReturnFocus = null;
   let toolbarObserver = null;
@@ -127,7 +127,7 @@
   }
 
   function readLegacy() {
-    const legacy = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    const legacy = JSON.parse(localStorage.getItem(LEGACY_KEY) ?? '{}');
     if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('舊書籤資料格式錯誤');
     return legacy;
   }
@@ -280,7 +280,7 @@
       const remaining = mouseConflicts.length ? checkMouseBindings(next) : [];
       if (mouseConflicts.length && remaining.length >= mouseConflicts.length) return warnMouseConflict();
       const raw = JSON.stringify(next);
-      // ponytail: simultaneous edits are last-write-wins; transactional storage if collaborative editing is needed.
+      // The snapshot check and localStorage write are not atomic across tabs.
       localStorage.setItem(DATA_KEY, raw);
       const previousList = data[state.activeList];
       data = next;
@@ -322,7 +322,9 @@
       removeCtxMenu();
       render(panel, previousList);
       refreshTabManager?.();
-      if (dataSnapshot !== null && dialogSnapshot !== null) notify('其他分頁已修改書籤。目前輸入已保留，請關閉後重新開啟編輯。', 'data');
+      if (dataSnapshot !== null && !refreshTabManager && document.querySelector('#gbf-dialog-overlay #gbf-d-name')) {
+        notify('其他分頁已修改書籤。目前輸入已保留，請關閉後重新開啟編輯。', 'data');
+      }
     });
   }
 
@@ -376,9 +378,9 @@
     panel.style.opacity = state.opacity / 100;
     panel.style.visibility = 'visible';
     panel.className = collapsed && state.dockEdge ? 'idle-' + state.dockEdge : '';
-    panel.dataset.dockEdge = state.dockEdge || '';
-    panel.querySelector('.title').classList.toggle('idle-mode-on', state.idleMode);
-    panel.querySelector('.title').setAttribute('aria-pressed', String(state.idleMode));
+    const title = panel.querySelector('.title');
+    title.classList.toggle('idle-mode-on', state.idleMode);
+    title.setAttribute('aria-pressed', String(state.idleMode));
     panel.dataset.pinned = String(state.pinned);
     const pin = panel.querySelector('.pin');
     pin.setAttribute('aria-pressed', String(state.pinned));
@@ -517,10 +519,10 @@
     let to = Number(target.row.dataset.i) + Number(target.after);
     if (to > from) to--;
     if (from === to) return;
-    const next = structuredClone(data);
-    const [item] = next[list].splice(from, 1);
-    next[list].splice(to, 0, item);
-    if (saveData(next, expected, 'sort') && list === 'tabOrder') refreshTabManager?.();
+    const rows = data[list].slice();
+    const [item] = rows.splice(from, 1);
+    rows.splice(to, 0, item);
+    if (saveData({ ...data, [list]: rows }, expected, 'sort') && list === 'tabOrder') refreshTabManager?.();
   }
 
   /* ─── render ────────────────────────────────────── */
@@ -558,7 +560,7 @@
       const dom = document.createElement('div');
       dom.className = 'item'; dom.dataset.i = i;
       dom.innerHTML = SORT_HANDLE;
-      dom.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, i, el); });
+      dom.addEventListener('contextmenu', showCtxMenu);
       box.appendChild(dom);
       if (item.type === 'separator') {
         dom.classList.add('separator');
@@ -589,7 +591,7 @@
     });
     const add = document.createElement('div');
     add.className = 'item add-btn add-action'; add.textContent = '＋ 新增書籤'; makeAction(add);
-    add.onclick = () => { if (Date.now() >= suppressClickUntil) showAddDialog(); };
+    add.onclick = () => { if (Date.now() >= suppressClickUntil) showBookmarkDialog(); };
     box.appendChild(add);
   }
 
@@ -615,7 +617,7 @@
         const tab = document.createElement('span');
         tab.dataset.tab = id;
         makeAction(tab);
-        tab.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); showCtxMenu(event, null, el, id); };
+        tab.oncontextmenu = showCtxMenu;
         tab.onclick = () => {
           if (id === state.activeList || Date.now() < suppressClickUntil) return;
           state.activeList = id;
@@ -639,9 +641,13 @@
   }
 
   /* ─── context menu ──────────────────────────────── */
-  function showCtxMenu(e, idx, panelEl, tabName = null) {
+  function showCtxMenu(e) {
+    e.preventDefault();
+    e.stopPropagation();
     removeCtxMenu();
     wake();
+    const target = e.currentTarget;
+    const tabName = target.dataset.tab;
     const listName = state.activeList, expected = dataSnapshot;
     const menu = document.createElement('div');
     menu.id = 'gbf-ctx';
@@ -659,19 +665,25 @@
     const scale = mr.width / menu.offsetWidth || 1;
     menu.style.left = (Math.max(0, mx) - mr.left) / scale + 'px';
     menu.style.top = (Math.max(0, my) - mr.top) / scale + 'px';
-    const returnTarget = tabName ? panelEl.querySelector('[data-tab="' + tabName + '"]') : panel.querySelector('.title');
+    const returnTarget = tabName ? target : panel.querySelector('.title');
     if (tabName) menu.querySelector('#ctx-rename').onclick = () => { removeCtxMenu(); showRenameDialog(tabName, returnTarget); };
     else {
-      menu.querySelector('#ctx-edit').onclick = () => { removeCtxMenu(); showEditDialog(idx); };
-      const bookmark = e.currentTarget;
-      menu.querySelector('#ctx-del').onclick = () => { removeCtxMenu(); showDeleteDialog(listName, idx, expected, bookmark); };
+      const idx = Number(target.dataset.i);
+      menu.querySelector('#ctx-edit').onclick = () => { removeCtxMenu(); showBookmarkDialog(idx); };
+      menu.querySelector('#ctx-del').onclick = () => { removeCtxMenu(); showDeleteDialog(listName, idx, expected, target); };
     }
     menu.querySelectorAll('.ctx-item').forEach(makeAction);
     menu.querySelector('.ctx-item').focus();
     menu.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); removeCtxMenu(); returnTarget.focus(); } });
-    setTimeout(() => document.addEventListener('click', removeCtxMenu, { once: true }), 0);
+    document.addEventListener('click', removeCtxMenu);
   }
-  function removeCtxMenu() { document.getElementById('gbf-ctx')?.remove(); if (panel) startIdleTimer(); }
+  function removeCtxMenu() {
+    const menu = document.getElementById('gbf-ctx');
+    if (!menu) return;
+    document.removeEventListener('click', removeCtxMenu);
+    menu.remove();
+    startIdleTimer();
+  }
 
   /* ─── dialogs ───────────────────────────────────── */
   function showDeleteDialog(listName, idx, expected, returnFocus) {
@@ -689,15 +701,14 @@
       </div>`);
     const cancel = overlay.querySelector('#gbf-d-cancel');
     overlay.querySelector('#gbf-d-delete').onclick = () => {
-      const next = structuredClone(original);
-      next[listName].splice(idx, 1);
-      if (saveData(next, expected, separator ? 'deleteSeparator' : 'delete')) removeDialog();
+      const rows = original[listName].slice();
+      rows.splice(idx, 1);
+      if (saveData({ ...original, [listName]: rows }, expected, separator ? 'deleteSeparator' : 'delete')) removeDialog();
     };
     cancel.focus();
   }
 
-  function validateKeymap(keymap, listName, index = -1) {
-    if (!keymap) return true;
+  function validateKeymap(keymap, listName, index) {
     for (const list of data.tabOrder) {
       const conflict = data[list].find((item, i) => !(list === listName && i === index) && item.keymap === keymap);
       if (conflict) return notify('此按鍵已用於「' + data.tabNames[list] + '／' + conflict.name + '」，請更換或清空映射。', 'input');
@@ -725,40 +736,31 @@
       } });
   }
 
+  function saveItem(list, idx, item, expected, action) {
+    if (!data[list]) return notify(TAB_CONFLICT, 'data');
+    if (item.keymap && !validateKeymap(item.keymap, list, idx)) return false;
+    const rows = data[list].slice();
+    rows[idx < 0 ? rows.length : idx] = item;
+    return saveData({ ...data, [list]: rows }, expected, action);
+  }
+
   function showSeparatorDialog(idx = -1) {
     const list = state.activeList, expected = dataSnapshot;
     showDialog({ title: idx < 0 ? '新增分割線' : '編輯分割線', name: data[list][idx]?.name ?? '',
       emptyHint: '留空只顯示一條細線',
       onConfirm(name) {
-        if (!data[list]) return notify(TAB_CONFLICT, 'data');
-        const next = structuredClone(data);
-        const separator = { type: 'separator', name };
-        if (idx < 0) next[list].push(separator);
-        else next[list][idx] = separator;
-        return saveData(next, expected, 'separator');
+        return saveItem(list, idx, { type: 'separator', name }, expected, 'separator');
       } });
   }
 
-  function showEditDialog(idx) {
-    const listName = state.activeList, item = data[listName][idx], expected = dataSnapshot;
+  function showBookmarkDialog(idx = -1) {
+    const list = state.activeList, expected = dataSnapshot;
+    const item = idx < 0 ? { name: document.title, url: location.hash || location.href } : data[list][idx];
     if (!item) return;
     if (item.type === 'separator') return showSeparatorDialog(idx);
-    showDialog({ title: '編輯書籤', name: item.name, bookmark: item,
+    showDialog({ title: idx < 0 ? '新增書籤' : '編輯書籤', name: item.name, bookmark: item,
       onConfirm(name, url, keymap, backgroundColor) {
-        if (!data[listName]) return notify(TAB_CONFLICT, 'data');
-        if (!validateKeymap(keymap, listName, idx)) return false;
-        const next = structuredClone(data); next[listName][idx] = { name, url, keymap, ...bookmarkColor(backgroundColor) };
-        return saveData(next, expected);
-      } });
-  }
-  function showAddDialog() {
-    const listName = state.activeList, expected = dataSnapshot;
-    showDialog({ title: '新增書籤', name: document.title || '', bookmark: { url: location.hash || location.href },
-      onConfirm(name, url, keymap, backgroundColor) {
-        if (!data[listName]) return notify(TAB_CONFLICT, 'data');
-        if (!validateKeymap(keymap, listName)) return false;
-        const next = structuredClone(data); next[listName].push({ name, url, keymap, ...bookmarkColor(backgroundColor) });
-        return saveData(next, expected);
+        return saveItem(list, idx, { name, url, keymap, ...bookmarkColor(backgroundColor) }, expected);
       } });
   }
 
@@ -793,7 +795,6 @@
 
   function showDialog({ title, name, nameLabel = '名稱', emptyHint, bookmark, onConfirm, returnFocus }) {
     const overlay = createDialog(title, returnFocus);
-    dialogSnapshot = dataSnapshot;
     const box = overlay.firstElementChild;
     box.insertAdjacentHTML('beforeend', `
         <div style="margin-bottom:8px;">
@@ -930,7 +931,7 @@
     const overlay = document.getElementById('gbf-dialog-overlay');
     if (!overlay) return;
     if (refreshTabManager) { cancelSort(); refreshTabManager = null; }
-    overlay.remove(); dialogSnapshot = null; clearNotice('input');
+    overlay.remove(); clearNotice('input');
     const target = dialogReturnFocus?.isConnected ? dialogReturnFocus : panel.querySelector('.title');
     target.focus({ preventScroll: true });
     dialogReturnFocus = null; startIdleTimer();
@@ -957,7 +958,7 @@
   function describeBinding(e) {
     if (e.altKey || e.ctrlKey || e.metaKey ||
         ['Control', 'Alt', 'Meta', 'Shift', 'AltGraph'].includes(e.key)) return '';
-    if (e.type === 'mousedown' || e.type === 'mouseup' || e.type === 'auxclick') return describeMouseButton(e.button);
+    if (e.type === 'mousedown') return describeMouseButton(e.button);
     const key = e.key;
     const code = e.code || '';
     const composing = e.isComposing || e.keyCode === 229;
@@ -1012,8 +1013,8 @@
       if (type === 'pointercancel') { buttons.clear(); return; }
       const keyboard = type === 'keydown' || type === 'keyup';
       const text = keyboard ? describeBinding(event) : describeMouseButton(event.button);
-      const held = keyboard ? keys.get(event.code || text) : null;
-      const item = mapped(event, type === 'keyup' && held && !event.ctrlKey && !event.altKey && !event.metaKey ? held.keymap : text);
+      const held = type === 'keyup' ? keys.get(event.code || text) : null;
+      const item = mapped(event, held?.keymap ?? text);
       let trigger = false;
       if (keyboard) {
         const id = event.code || text;
@@ -1208,9 +1209,9 @@
       <div class="row">面板寬度 <span id="gbf-width-value">${state.panelWidth}</span>px
         <input id="gbf-width" aria-label="面板寬度" type="range" min="${MIN_PANEL_WIDTH}" max="${MAX_PANEL_WIDTH}" value="${state.panelWidth}"></div>
       <div class="row">透明度 <span id="opv">${state.opacity}</span>
-        <input id="op" type="range" min="10" max="100" value="${state.opacity}"></div>
+        <input id="op" aria-label="透明度" type="range" min="10" max="100" value="${state.opacity}"></div>
       <div class="row">待機 <span id="iv">${state.idleSec}</span>s
-        <input id="idle" type="range" min="1" max="15" value="${state.idleSec}"></div>
+        <input id="idle" aria-label="待機秒數" type="range" min="1" max="15" value="${state.idleSec}"></div>
       <label class="row keymap-toggle">
         <input id="keymap-enabled" type="checkbox" ${state.keymapEnabled ? 'checked' : ''}>
         <span>啟用按鍵映射</span>
@@ -1223,7 +1224,9 @@
     makeAction(addSeparator);
     addSeparator.onclick = () => showSeparatorDialog();
     const widthSlider = box.querySelector('#gbf-width');
-    widthSlider.oninput = () => { if (!saveState({ panelWidth: +widthSlider.value })) widthSlider.value = state.panelWidth; };
+    for (const [input, key] of [[widthSlider, 'panelWidth'], [box.querySelector('#op'), 'opacity'], [box.querySelector('#idle'), 'idleSec']]) {
+      input.oninput = () => { if (!saveState({ [key]: +input.value })) input.value = state[key]; };
+    }
     // Keep the original track while resizing, especially when the panel grows to the left.
     widthSlider.onpointerdown = event => {
       if (!event.isPrimary || event.button !== 0) return;
@@ -1242,10 +1245,6 @@
       widthSlider.onlostpointercapture = () => { widthSlider.onpointermove = null; };
       update(event);
     };
-    box.querySelector('#op').oninput = ({ target }) => { if (!saveState({ opacity: +target.value })) target.value = state.opacity; };
-    box.querySelector('#idle').oninput = ({ target }) => { if (!saveState({ idleSec: +target.value })) target.value = state.idleSec; };
-    box.querySelector('#op').setAttribute('aria-label', '透明度');
-    box.querySelector('#idle').setAttribute('aria-label', '待機秒數');
     layout();
     if (content.scrollHeight > content.clientHeight) {
       // Start at the first control when the settings alone exceed the viewport.
@@ -1389,14 +1388,12 @@
 #gbf-panel .pin:focus-visible{outline:2px solid #00bfff;outline-offset:-2px;}
 #gbf-panel .panel-content{min-height:0;overflow:auto;padding-top:3px;}
 #gbf-panel [role=button]:focus-visible{outline:2px solid #00bfff;outline-offset:-2px;}
-#gbf-panel .item{overflow-wrap:anywhere;}
 #gbf-panel .tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;background:#1e1e1e;padding:0 3px 3px;}
-#gbf-panel .tabs span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;padding:5px;background:#444;cursor:pointer;border-radius:4px;}
+#gbf-panel .tabs span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;padding:5px;background:#444;cursor:pointer;border-radius:4px;}
 #gbf-panel .tabs span:last-child:nth-child(odd){grid-column:1/-1;}
 #gbf-panel .tabs span.active{background:#fff;color:#000;}
 #gbf-panel .menu{padding:0;container-type:inline-size;}
-#gbf-panel .item{display:block;width:100%;box-sizing:border-box;background:#555;margin:0;padding:6px;text-align:center;cursor:pointer;border-radius:0;border-bottom:2px solid #1e1e1e;transition:background .2s;}
-#gbf-panel .item:last-child{border-bottom:none;}
+#gbf-panel .item{display:block;width:100%;box-sizing:border-box;background:#555;margin:0;padding:6px;text-align:center;overflow-wrap:anywhere;cursor:pointer;border-radius:0;border-bottom:2px solid #1e1e1e;transition:background .2s;}
 #gbf-panel .item:hover{background:#666;}
 #gbf-panel .item[data-colored]:hover{box-shadow:inset 0 0 0 1px currentColor;}
 #gbf-panel .item[data-colored] .km-tag,#gbf-panel .item[data-colored] .sort-handle{color:inherit;opacity:1;}
