@@ -13,28 +13,20 @@
 
   if (document.getElementById('gbf-panel')) return;
 
-  const LEGACY_KEY = 'gbf-panel-v15';
-  const PREVIOUS_DATA_KEY = 'gbf-panel-v16-data';
-  const DATA_KEY = 'gbf-panel-v17-data';
-  const STATE_KEY = 'gbf-panel-v16-state';
+  const DATA_KEY = 'gbf-bookmark-data';
+  const STATE_KEY = 'gbf-bookmark-state';
+  const SCHEMA_VERSION = 1;
   const MIN_PANEL_WIDTH = 120, MAX_PANEL_WIDTH = 300;
   const IDLE_THIN = 13;
   const DOCK_SNAP = 6;
   const EDGES = ['left', 'right', 'top', 'bottom'];
   const DEFAULT_PANEL_TITLE = 'Bookmark';
-  // Original IDs still provide reset names and the tab order for v15/v16 imports.
-  const DEFAULT_TAB_NAMES = { main: '主', raid: '副本' };
   const INTERFACE_OPTIONS = { hideLeftToolbar: '隱藏左工具欄', hideRightToolbar: '隱藏右工具欄' };
   const DIALOG_CONTROLS = 'input:not([disabled]),button:not([disabled]),[tabindex="0"]';
   const sharedDefaults = { panelWidth: 150, opacity: 100, idleSec: 5, idleMode: false, keymapEnabled: false, pinned: false,
     hideLeftToolbar: false, hideRightToolbar: false };
-  const state = { x: 50, y: 120, dockEdge: null, collapsed: false, ...sharedDefaults };
-  let data = {
-    tabOrder: ['main'],
-    panelTitle: DEFAULT_PANEL_TITLE,
-    tabNames: { main: DEFAULT_TAB_NAMES.main },
-    main: [{ name: '首頁', url: '#mypage', keymap: '' }]
-  };
+  const state = { schemaVersion: SCHEMA_VERSION, x: 50, y: 120, dockEdge: null, collapsed: false, ...sharedDefaults };
+  let data;
   let panel, settingsOpen = false, idleActive = false, hovering = false, drag = null;
   let idleTimer = null, idleDeadline = null, idleGeneration = 0, layoutFrame = 0, suppressClickUntil = 0;
   let windowFocused = document.hasFocus();
@@ -81,75 +73,80 @@
     return false;
   }
 
-  function normalizeData(value, legacy = false) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('書籤資料格式錯誤');
-    const isTab = id => typeof id === 'string' && /^(main|raid|tab_\d+)$/.test(id);
-    const order = legacy ? Object.keys(DEFAULT_TAB_NAMES) : Array.isArray(value.tabOrder) ? value.tabOrder : [];
-    const ids = new Set(order.filter(isTab));
-    const lists = Object.keys(value).filter(isTab);
-    let incomplete = !ids.size || ids.size !== order.length || lists.some(id => !ids.has(id));
-    const tabOrder = ids.size ? [...ids] : lists;
-    if (!tabOrder.length) throw new Error('標籤順序格式錯誤');
-    const result = { tabOrder, tabNames: {},
-      panelTitle: typeof value.panelTitle === 'string' && value.panelTitle.trim() ? value.panelTitle.trim() : DEFAULT_PANEL_TITLE };
-    for (const list of tabOrder) {
-      const name = value.tabNames?.[list];
-      result.tabNames[list] = typeof name === 'string' && name.trim() ? name.trim() : DEFAULT_TAB_NAMES[list];
-      if (!result.tabNames[list]) { incomplete = true; result.tabNames[list] = list; }
-      result[list] = [];
-      if (!Array.isArray(value[list])) {
-        if (!legacy || list in value) incomplete = true;
+  function findTab(id) { return data.tabs.find(tab => tab.id === id); }
+
+  function newTab(name, items = []) {
+    const random = new Uint32Array(1);
+    do { crypto.getRandomValues(random); } while (!random[0] || (data && findTab(random[0])));
+    return { id: random[0], name, items };
+  }
+
+  function initialData() {
+    const home = { type: 'bookmark', name: '首頁', url: '#mypage', keymap: '' };
+    return { schemaVersion: SCHEMA_VERSION, panelTitle: DEFAULT_PANEL_TITLE, tabs: [newTab('主', [home])] };
+  }
+
+  function withTab(id, changes, source = data) {
+    return { ...source, tabs: source.tabs.map(tab => tab.id === id ? { ...tab, ...changes } : tab) };
+  }
+
+  function parseRecord(raw) {
+    const value = JSON.parse(raw);
+    if (value?.schemaVersion !== SCHEMA_VERSION) {
+      throw new Error(value?.schemaVersion > SCHEMA_VERSION ? '資料版本較新，請更新 GBFBookmark。' : '資料版本不相容。');
+    }
+    return value;
+  }
+
+  function validItem(item) {
+    if (typeof item?.name !== 'string') return false;
+    if (item.type === 'separator') return !('url' in item || 'keymap' in item);
+    return item.type === 'bookmark' && item.name.trim() && typeof item.url === 'string' &&
+      item.url.trim() && typeof item.keymap === 'string';
+  }
+
+  function loadData(raw) {
+    const value = parseRecord(raw);
+    if (!Array.isArray(value.tabs) || !value.tabs.length) throw new Error('標籤清單格式錯誤');
+    const ids = new Set(), tabs = [];
+    let incomplete = typeof value.panelTitle !== 'string' || !value.panelTitle.trim();
+    for (const tab of value.tabs) {
+      if (!Number.isInteger(tab?.id) || tab.id <= 0 || tab.id > 0xffffffff || ids.has(tab.id) ||
+          typeof tab.name !== 'string' || !tab.name.trim() || !Array.isArray(tab.items)) {
+        incomplete = true;
         continue;
       }
-      for (const item of value[list]) {
-        if (typeof item?.name !== 'string') { incomplete = true; continue; }
-        if (item.type === 'separator') {
-          result[list].push({ type: 'separator', name: item.name.trim() });
-        } else if (item.type === undefined && typeof item.url === 'string' && item.url.trim()) {
-          if (item.keymap !== undefined && typeof item.keymap !== 'string') incomplete = true;
-          result[list].push({ name: item.name, url: item.url, keymap: typeof item.keymap === 'string' ? item.keymap : '',
-            ...bookmarkColor(item.backgroundColor) });
-        } else incomplete = true;
+      ids.add(tab.id);
+      const items = [];
+      for (const item of tab.items) {
+        if (!validItem(item)) { incomplete = true; continue; }
+        if (item.type === 'separator') items.push({ type: 'separator', name: item.name });
+        else items.push({ type: 'bookmark', name: item.name, url: item.url, keymap: item.keymap,
+          ...bookmarkColor(item.backgroundColor) });
       }
+      tabs.push({ id: tab.id, name: tab.name, items });
     }
-    return { result, incomplete };
+    if (!tabs.length) throw new Error('無法讀取有效標籤');
+    data = { schemaVersion: SCHEMA_VERSION, panelTitle: typeof value.panelTitle === 'string' && value.panelTitle.trim() || DEFAULT_PANEL_TITLE, tabs };
+    updateMouseConflicts(checkMouseBindings(data));
+    if (incomplete) throw new Error('部分書籤、分割線或標籤清單無法完整讀取');
+    dataSnapshot = raw;
+    clearNotice('data-read');
   }
 
   function clampValue(value, min, max) { return Math.min(Math.max(value, min), max); }
   function sanitizeState(value) {
-    if (value === undefined) return;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('設定資料格式錯誤');
     for (const key of ['x', 'y']) if (Number.isFinite(value[key])) state[key] = value[key];
-    if (value.activeList !== undefined) state.activeList = data.tabOrder.includes(value.activeList) ? value.activeList : data.tabOrder[0];
-    state.dockEdge = value.docked === false ? null : EDGES.includes(value.dockEdge) ? value.dockEdge : null;
+    if (findTab(value.activeTabId)) state.activeTabId = value.activeTabId;
+    state.dockEdge = EDGES.includes(value.dockEdge) ? value.dockEdge : null;
     Object.assign(state, sharedValues(value));
     state.collapsed = value.collapsed === true && state.idleMode && !!state.dockEdge;
   }
 
-  function readLegacy() {
-    const legacy = JSON.parse(localStorage.getItem(LEGACY_KEY) ?? '{}');
-    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('舊書籤資料格式錯誤');
-    return legacy;
-  }
-
-  const LEGACY_MOUSE_BUTTONS = ['鼠标左键', '鼠标中键', '鼠标右键'];
-  function migrateMouseBinding(value) {
-    if (!value.startsWith('鼠标')) return value;
-    const primary = LEGACY_MOUSE_BUTTONS.indexOf(value);
-    if (primary >= 0) return describeMouseButton(primary);
-    const side = /^鼠标侧键([1-7])$/.exec(value);
-    if (side) return describeMouseButton(Number(side[1]) + 2);
-    const numbered = /^鼠标键([5-9]|[1-9]\d+)$/.exec(value);
-    return numbered ? 'Mouse' + numbered[1] : value;
-  }
-
-  function checkMouseBindings(source, migrate = false) {
+  function checkMouseBindings(source) {
     const seen = new Set(), duplicates = [];
-    for (const id of source.tabOrder) {
-      for (const item of source[id]) {
-        if (!item.keymap) continue;
-        if (migrate) item.keymap = migrateMouseBinding(item.keymap);
-        const { keymap } = item;
+    for (const { items } of source.tabs) {
+      for (const { keymap } of items) {
         if (!MOUSE_ID.test(keymap)) continue;
         if (seen.has(keymap)) duplicates.push(keymap);
         seen.add(keymap);
@@ -168,36 +165,29 @@
     else clearNotice('mouse-conflict');
   }
 
-  function loadData(raw) {
-    const previous = raw === null ? localStorage.getItem(PREVIOUS_DATA_KEY) : null;
-    const source = raw ?? previous;
-    const value = source === null ? readLegacy().data : JSON.parse(source);
-    const normalized = value === undefined ? null : normalizeData(value, raw === null);
-    if (normalized) data = normalized.result;
-    // Keep the original identifiers in the snapshot until the next successful save.
-    const snapshot = raw ?? JSON.stringify(data);
-    updateMouseConflicts(checkMouseBindings(data, true));
-    if (normalized?.incomplete) throw new Error('部分書籤、分割線或標籤清單無法完整讀取');
-    // Keep earlier versions untouched so their two-tab writers cannot erase custom tabs.
-    if (raw === null) localStorage.setItem(DATA_KEY, snapshot);
-    dataSnapshot = snapshot;
-    clearNotice('data-read');
-  }
-
   function blockData(error) {
     dataSnapshot = null;
     notify('書籤暫停保存，原始資料已保留：' + error.message, 'data-read');
   }
 
+  function initializeRecord(key, createValue) {
+    const saved = localStorage.getItem(key);
+    if (saved !== null) return saved;
+    const raw = JSON.stringify(createValue());
+    // Another page may have initialized the record while we prepared the defaults.
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, raw);
+    return localStorage.getItem(key);
+  }
+
   function load() {
-    try { loadData(localStorage.getItem(DATA_KEY)); }
-    catch (error) { blockData(error); }
-    // Preserve the previous fallback for existing lists with no saved selection.
-    state.activeList = data.tabOrder.includes('raid') ? 'raid' : data.tabOrder[0];
+    try { loadData(initializeRecord(DATA_KEY, initialData)); }
+    catch (error) {
+      if (!data) data = { schemaVersion: SCHEMA_VERSION, panelTitle: DEFAULT_PANEL_TITLE, tabs: [newTab('主')] };
+      blockData(error);
+    }
+    state.activeTabId = data.tabs[0].id;
     try {
-      const saved = localStorage.getItem(STATE_KEY);
-      sanitizeState(saved === null ? readLegacy().state : JSON.parse(saved));
-      if (saved === null) localStorage.setItem(STATE_KEY, JSON.stringify(state));
+      sanitizeState(parseRecord(initializeRecord(STATE_KEY, () => state)));
     } catch (error) {
       notify('面板設定暫停保存：' + error.message, 'state-read');
     }
@@ -206,9 +196,7 @@
   function readStoredState() {
     const raw = localStorage.getItem(STATE_KEY);
     if (raw === null) throw new Error('設定資料不存在，請重新載入');
-    const value = JSON.parse(raw);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('設定資料格式錯誤');
-    return value;
+    return parseRecord(raw);
   }
 
   function sharedValues(value) {
@@ -255,8 +243,12 @@
 
   function saveState(change, scope = 'state') {
     let next;
-    try { next = { ...readStoredState(), ...change }; }
-    catch (error) { return notify('面板設定暫停保存：' + error.message, 'state-read'); }
+    try {
+      next = readStoredState();
+      // After deletion, preserve another page's last selection if it still exists.
+      if (!change && findTab(next.activeTabId)) return true;
+      Object.assign(next, change ?? { activeTabId: data.tabs[0].id });
+    } catch (error) { return notify('面板設定暫停保存：' + error.message, 'state-read'); }
     clearNotice('state-read');
     try { localStorage.setItem(STATE_KEY, JSON.stringify(next)); }
     catch (error) { return notify('設定保存失敗：' + error.message, scope); }
@@ -284,7 +276,7 @@
       const raw = JSON.stringify(next);
       // The snapshot check and localStorage write are not atomic across tabs.
       localStorage.setItem(DATA_KEY, raw);
-      const previousList = data[state.activeList];
+      const previousList = findTab(state.activeTabId).items;
       data = next;
       dataSnapshot = raw;
       if (mouseConflicts.length) updateMouseConflicts(remaining);
@@ -310,7 +302,7 @@
         }
         if (event.key === STATE_KEY) return;
       }
-      const previousList = data[state.activeList];
+      const previousList = findTab(state.activeTabId).items;
       try {
         const raw = localStorage.getItem(DATA_KEY);
         if (sorting && raw !== sorting.expected) {
@@ -443,11 +435,11 @@
   const SORT_HANDLE = '<span class="sort-handle" title="拖曳排序" aria-hidden="true"></span>';
   let sorting = null;
 
-  function startSort(event, content, list) {
+  function startSort(event, content, kind) {
     event.preventDefault();
     content.setPointerCapture(event.pointerId);
     sorting = { id: event.pointerId, x: event.clientX, y: event.clientY, row: event.target.closest('[data-i]'),
-      content, list, expected: dataSnapshot };
+      content, kind, tabId: state.activeTabId, expected: dataSnapshot };
   }
 
   function cancelSort() {
@@ -483,7 +475,7 @@
 
     const menu = s.row.parentElement;
     const first = menu.firstElementChild.getBoundingClientRect();
-    const last = (s.list === 'tabOrder' ? menu.lastElementChild : menu.lastElementChild.previousElementSibling).getBoundingClientRect();
+    const last = (s.kind === 'tabs' ? menu.lastElementChild : menu.lastElementChild.previousElementSibling).getBoundingClientRect();
     let step = 0;
     if (y < view.top + 28 && first.top < view.top) step = Math.max(-8, (first.top - view.top) / scale);
     if (y > view.bottom - 28 && last.bottom > view.bottom) step = Math.min(8, (last.bottom - view.bottom) / scale);
@@ -500,8 +492,9 @@
       s.preview = document.createElement('div');
       s.preview.id = 'gbf-sort-preview';
       s.preview.setAttribute('aria-hidden', 'true');
-      s.preview.textContent = s.list === 'tabOrder' ? data.tabNames[data.tabOrder[s.row.dataset.i]] : s.row.textContent || '分割線';
-      if (s.list !== 'tabOrder') applyBookmarkColor(s.preview, data[s.list][s.row.dataset.i].backgroundColor);
+      const index = Number(s.row.dataset.i);
+      s.preview.textContent = s.kind === 'tabs' ? data.tabs[index].name : s.row.textContent || '分割線';
+      if (s.kind === 'items') applyBookmarkColor(s.preview, findTab(s.tabId).items[index].backgroundColor);
       s.preview.style.width = s.row.offsetWidth + 'px';
       document.documentElement.appendChild(s.preview);
       s.row.classList.add('sorting');
@@ -513,7 +506,7 @@
   }
 
   function finishSort(event) {
-    const { row, preview, list, expected } = sorting;
+    const { row, preview, kind, tabId, expected } = sorting;
     const target = preview && sortTarget(event.clientX, event.clientY);
     cancelSort();
     if (!target) return;
@@ -521,10 +514,11 @@
     let to = Number(target.row.dataset.i) + Number(target.after);
     if (to > from) to--;
     if (from === to) return;
-    const rows = data[list].slice();
+    const rows = (kind === 'tabs' ? data.tabs : findTab(tabId).items).slice();
     const [item] = rows.splice(from, 1);
     rows.splice(to, 0, item);
-    if (saveData({ ...data, [list]: rows }, expected, 'sort') && list === 'tabOrder') refreshTabManager?.();
+    const next = kind === 'tabs' ? { ...data, tabs: rows } : withTab(tabId, { items: rows });
+    if (saveData(next, expected, 'sort') && kind === 'tabs') refreshTabManager?.();
   }
 
   /* ─── render ────────────────────────────────────── */
@@ -608,36 +602,37 @@
 
   function render(el, previousList) {
     cancelSort();
-    if (!data.tabOrder.includes(state.activeList)) state.activeList = data.tabOrder[0];
+    const selected = findTab(state.activeTabId) || data.tabs[0];
+    state.activeTabId = selected.id;
     const title = el.querySelector('.title');
     if (title.title !== data.panelTitle) title.title = title.textContent = data.panelTitle;
     const tabs = el.querySelector('.tabs');
-    const tabsChanged = tabs.children.length !== data.tabOrder.length ||
-      data.tabOrder.some((id,i) => tabs.children[i].dataset.tab !== id);
+    const tabsChanged = tabs.children.length !== data.tabs.length ||
+      data.tabs.some(({ id }, i) => Number(tabs.children[i].dataset.tab) !== id);
     if (tabsChanged) {
-      tabs.replaceChildren(...data.tabOrder.map(id => {
+      tabs.replaceChildren(...data.tabs.map(({ id }) => {
         const tab = document.createElement('span');
         tab.dataset.tab = id;
         makeAction(tab);
         tab.oncontextmenu = showCtxMenu;
         tab.onclick = () => {
-          if (id === state.activeList || Date.now() < suppressClickUntil) return;
-          state.activeList = id;
-          saveState({ activeList: id });
+          if (id === state.activeTabId || Date.now() < suppressClickUntil) return;
+          state.activeTabId = id;
+          saveState({ activeTabId: id });
           render(el);
         };
         return tab;
       }));
     }
-    for (const tab of tabs.children) {
-      const id = tab.dataset.tab, active = id === state.activeList;
-      if (tab.title !== data.tabNames[id]) tab.title = tab.textContent = data.tabNames[id];
+    for (const [i, tab] of Array.from(tabs.children).entries()) {
+      const { id, name } = data.tabs[i], active = id === state.activeTabId;
+      if (tab.title !== name) tab.title = tab.textContent = name;
       if (tab.getAttribute('aria-pressed') !== String(active)) {
         tab.classList.toggle('active', active);
         tab.setAttribute('aria-pressed', String(active));
       }
     }
-    const list = data[state.activeList];
+    const list = selected.items;
     if (tabsChanged || !sameList(previousList, list)) renderMenu(el, list);
     layout();
   }
@@ -649,11 +644,11 @@
     removeCtxMenu();
     wake();
     const target = e.currentTarget;
-    const tabName = target.dataset.tab;
-    const listName = state.activeList, expected = dataSnapshot;
+    const tabId = Number(target.dataset.tab);
+    const selectedId = state.activeTabId, expected = dataSnapshot;
     const menu = document.createElement('div');
     menu.id = 'gbf-ctx';
-    menu.innerHTML = tabName ? '<div class="ctx-item" id="ctx-rename">自定義標籤名</div>' : `<div class="ctx-item" id="ctx-edit">編輯</div>
+    menu.innerHTML = tabId ? '<div class="ctx-item" id="ctx-rename">自定義標籤名</div>' : `<div class="ctx-item" id="ctx-edit">編輯</div>
                       <div class="ctx-item ctx-del" id="ctx-del">刪除</div>`;
     menu.style.cssText = 'position:fixed;z-index:9999999;background:#2a2a2a;border:1px solid #555;' +
       'border-radius:5px;padding:3px 0;min-width:100px;font-size:12px;color:#fff;' +
@@ -667,12 +662,12 @@
     const scale = mr.width / menu.offsetWidth || 1;
     menu.style.left = (Math.max(0, mx) - mr.left) / scale + 'px';
     menu.style.top = (Math.max(0, my) - mr.top) / scale + 'px';
-    const returnTarget = tabName ? target : panel.querySelector('.title');
-    if (tabName) menu.querySelector('#ctx-rename').onclick = () => { removeCtxMenu(); showRenameDialog(tabName, returnTarget); };
+    const returnTarget = tabId ? target : panel.querySelector('.title');
+    if (tabId) menu.querySelector('#ctx-rename').onclick = () => { removeCtxMenu(); showRenameDialog(tabId, returnTarget); };
     else {
       const idx = Number(target.dataset.i);
       menu.querySelector('#ctx-edit').onclick = () => { removeCtxMenu(); showBookmarkDialog(idx); };
-      menu.querySelector('#ctx-del').onclick = () => { removeCtxMenu(); showDeleteDialog(listName, idx, expected, target); };
+      menu.querySelector('#ctx-del').onclick = () => { removeCtxMenu(); showDeleteDialog(selectedId, idx, expected, target); };
     }
     menu.querySelectorAll('.ctx-item').forEach(makeAction);
     menu.querySelector('.ctx-item').focus();
@@ -688,9 +683,9 @@
   }
 
   /* ─── dialogs ───────────────────────────────────── */
-  function showDeleteDialog(listName, idx, expected, returnFocus) {
-    const original = data;
-    const item = original[listName][idx];
+  function showDeleteDialog(tabId, idx, expected, returnFocus) {
+    const original = data, items = findTab(tabId).items;
+    const item = items[idx];
     const separator = item.type === 'separator';
     const label = separator && !item.name ? '這條分割線' : '「' + item.name + '」';
     const overlay = createDialog(separator ? '刪除分割線' : '刪除書籤', returnFocus);
@@ -703,29 +698,28 @@
       </div>`);
     const cancel = overlay.querySelector('#gbf-d-cancel');
     overlay.querySelector('#gbf-d-delete').onclick = () => {
-      const rows = original[listName].slice();
+      const rows = items.slice();
       rows.splice(idx, 1);
-      if (saveData({ ...original, [listName]: rows }, expected, separator ? 'deleteSeparator' : 'delete')) removeDialog();
+      if (saveData(withTab(tabId, { items: rows }, original), expected, separator ? 'deleteSeparator' : 'delete')) removeDialog();
     };
     cancel.focus();
   }
 
-  function validateKeymap(keymap, listName, index) {
-    for (const list of data.tabOrder) {
-      const conflict = data[list].find((item, i) => !(list === listName && i === index) && item.keymap === keymap);
-      if (conflict) return notify('此按鍵已用於「' + data.tabNames[list] + '／' + conflict.name + '」，請更換或清空映射。', 'input');
+  function validateKeymap(keymap, tabId, index) {
+    for (const { id, name, items } of data.tabs) {
+      const conflict = items.find((item, i) => !(id === tabId && i === index) && item.keymap === keymap);
+      if (conflict) return notify('此按鍵已用於「' + name + '／' + conflict.name + '」，請更換或清空映射。', 'input');
     }
     return true;
   }
 
-  function showRenameDialog(tabName, returnFocus) {
+  function showRenameDialog(tabId, returnFocus) {
     const expected = dataSnapshot;
-    showDialog({ title: '自定義標籤名', name: data.tabNames[tabName], nameLabel: '標籤名', returnFocus,
-      emptyHint: DEFAULT_TAB_NAMES[tabName] ? '留空恢復預設名稱' : '請輸入標籤名',
+    showDialog({ title: '自定義標籤名', name: findTab(tabId).name, nameLabel: '標籤名', returnFocus,
+      emptyHint: '請輸入標籤名',
       onConfirm(name) {
-        if (!name && !DEFAULT_TAB_NAMES[tabName]) return notify('請輸入標籤名。', 'input');
-        const tabNames = { ...data.tabNames, [tabName]: name || DEFAULT_TAB_NAMES[tabName] };
-        return saveData({ ...data, tabNames }, expected);
+        if (!name) return notify('請輸入標籤名。', 'input');
+        return saveData(withTab(tabId, { name }), expected);
       } });
   }
 
@@ -738,31 +732,32 @@
       } });
   }
 
-  function saveItem(list, idx, item, expected, action) {
-    if (!data[list]) return notify(TAB_CONFLICT, 'data');
-    if (item.keymap && !validateKeymap(item.keymap, list, idx)) return false;
-    const rows = data[list].slice();
-    rows[idx < 0 ? rows.length : idx] = item;
-    return saveData({ ...data, [list]: rows }, expected, action);
+  function saveItem(tabId, idx, item, expected, action) {
+    const tab = findTab(tabId);
+    if (!tab) return notify(TAB_CONFLICT, 'data');
+    if (item.keymap && !validateKeymap(item.keymap, tabId, idx)) return false;
+    const items = tab.items.slice();
+    items[idx < 0 ? items.length : idx] = item;
+    return saveData(withTab(tabId, { items }), expected, action);
   }
 
   function showSeparatorDialog(idx = -1) {
-    const list = state.activeList, expected = dataSnapshot;
-    showDialog({ title: idx < 0 ? '新增分割線' : '編輯分割線', name: data[list][idx]?.name ?? '',
+    const tabId = state.activeTabId, expected = dataSnapshot;
+    showDialog({ title: idx < 0 ? '新增分割線' : '編輯分割線', name: findTab(tabId).items[idx]?.name ?? '',
       emptyHint: '留空只顯示一條細線',
       onConfirm(name) {
-        return saveItem(list, idx, { type: 'separator', name }, expected, 'separator');
+        return saveItem(tabId, idx, { type: 'separator', name }, expected, 'separator');
       } });
   }
 
   function showBookmarkDialog(idx = -1) {
-    const list = state.activeList, expected = dataSnapshot;
-    const item = idx < 0 ? { name: document.title, url: location.hash || location.href } : data[list][idx];
+    const tabId = state.activeTabId, expected = dataSnapshot;
+    const item = idx < 0 ? { name: document.title, url: location.hash || location.href } : findTab(tabId).items[idx];
     if (!item) return;
     if (item.type === 'separator') return showSeparatorDialog(idx);
     showDialog({ title: idx < 0 ? '新增書籤' : '編輯書籤', name: item.name, bookmark: item,
       onConfirm(name, url, keymap, backgroundColor) {
-        return saveItem(list, idx, { name, url, keymap, ...bookmarkColor(backgroundColor) }, expected);
+        return saveItem(tabId, idx, { type: 'bookmark', name, url, keymap, ...bookmarkColor(backgroundColor) }, expected);
       } });
   }
 
@@ -988,9 +983,8 @@
 
   function findBinding(text) {
     if (!text || mouseConflicts.includes(text)) return null;
-    for (const listName of data.tabOrder) {
-      const list = data[listName];
-      for (const item of list) {
+    for (const { items } of data.tabs) {
+      for (const item of items) {
         if (item && item.keymap === text && item.url) return item;
       }
     }
@@ -1113,22 +1107,22 @@
       box.innerHTML = `<strong>管理標籤</strong><div class="tab-list"></div>
         <div class="tab-actions"><button id="gbf-tab-add">＋ 新增標籤</button><button id="gbf-tab-close" data-dialog-close>關閉</button></div>`;
       const list = box.querySelector('.tab-list');
-      data.tabOrder.forEach((id, i) => {
+      data.tabs.forEach(({ id, name }, i) => {
         const row = document.createElement('div');
         row.dataset.i = i;
         row.innerHTML = SORT_HANDLE + '<span class="tab-name"></span><button class="rename">改名</button><button class="delete">刪除</button>';
         const label = row.querySelector('.tab-name');
-        label.title = label.textContent = data.tabNames[id];
+        label.title = label.textContent = name;
         row.querySelector('.rename').onclick = () => edit(id);
         const del = row.querySelector('.delete');
-        del.disabled = data.tabOrder.length === 1;
+        del.disabled = data.tabs.length === 1;
         del.onclick = () => edit(id, true);
         list.appendChild(row);
       });
       list.scrollTop = scroll ?? list.scrollHeight;
       list.onpointerdown = event => {
         if (event.button === 0 && event.isPrimary && !sorting && event.target.closest('.sort-handle')) {
-          startSort(event, list, 'tabOrder');
+          startSort(event, list, 'tabs');
         }
       };
       const add = box.querySelector('#gbf-tab-add');
@@ -1148,35 +1142,29 @@
       const cancel = box.querySelector('#gbf-d-cancel');
       cancel.onclick = showList;
       const input = box.querySelector('input');
+      const tab = findTab(id);
       if (deleting) {
-        const separators = data[id].filter(item => item.type === 'separator').length;
-        const count = `${data[id].length - separators} 個書籤` + (separators ? `和 ${separators} 條分割線` : '');
-        box.querySelector('.tab-warning').textContent = `確定要刪除「${data.tabNames[id]}」及其中的 ${count}嗎？此操作無法復原。`;
+        const separators = tab.items.filter(item => item.type === 'separator').length;
+        const count = `${tab.items.length - separators} 個書籤` + (separators ? `和 ${separators} 條分割線` : '');
+        box.querySelector('.tab-warning').textContent = `確定要刪除「${tab.name}」及其中的 ${count}嗎？此操作無法復原。`;
         cancel.focus();
       } else {
-        input.value = id ? data.tabNames[id] : '';
-        if (DEFAULT_TAB_NAMES[id]) input.placeholder = '留空恢復預設名稱';
+        input.value = tab?.name ?? '';
         input.focus(); input.select();
       }
       box.querySelector('#gbf-d-ok').onclick = () => {
         if (dataSnapshot !== expected) return notify(TAB_CONFLICT, 'data');
-        const next = { ...data, tabNames: { ...data.tabNames }, tabOrder: [...data.tabOrder] };
+        let next;
         if (deleting) {
-          if (next.tabOrder.length === 1) return;
-          next.tabOrder.splice(next.tabOrder.indexOf(id), 1);
-          delete next.tabNames[id];
-          delete next[id];
+          if (data.tabs.length === 1) return;
+          next = { ...data, tabs: data.tabs.filter(t => t.id !== id) };
         } else {
-          const name = input.value.trim() || DEFAULT_TAB_NAMES[id];
+          const name = input.value.trim();
           if (!name) return notify('請輸入標籤名。', 'input');
-          const target = id || 'tab_' + crypto.getRandomValues(new Uint32Array(2)).join('');
-          if (!id) {
-            next.tabOrder.push(target);
-            next[target] = [];
-          }
-          next.tabNames[target] = name;
+          next = id ? withTab(id, { name }) : { ...data, tabs: [...data.tabs, newTab(name)] };
         }
         if (!saveData(next, expected, 'tabs')) return;
+        if (deleting) saveState();
         if (!id) scroll = null;
         showList();
       };
@@ -1321,7 +1309,7 @@
       if (el.contains(document.activeElement)) document.activeElement.blur();
       event.preventDefault();
       if (settingsOpen && event.target.closest('.sort-handle')) {
-        startSort(event, el.querySelector('.panel-content'), state.activeList);
+        startSort(event, el.querySelector('.panel-content'), 'items');
         return;
       }
       if (state.pinned) return;
