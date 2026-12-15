@@ -40,6 +40,7 @@
   let windowFocused = document.hasFocus();
   // Only a fully readable, persisted snapshot can authorize a bookmark write.
   let dataSnapshot = null, dialogSnapshot = null;
+  let mouseConflicts = [];
   let dialogReturnFocus = null;
   let toolbarObserver = null;
 
@@ -131,17 +132,53 @@
     return legacy;
   }
 
+  const LEGACY_MOUSE_BUTTONS = ['鼠标左键', '鼠标中键', '鼠标右键'];
+  function migrateMouseBinding(value) {
+    if (!value.startsWith('鼠标')) return value;
+    const primary = LEGACY_MOUSE_BUTTONS.indexOf(value);
+    if (primary >= 0) return describeMouseButton(primary);
+    const side = /^鼠标侧键([1-7])$/.exec(value);
+    if (side) return describeMouseButton(Number(side[1]) + 2);
+    const numbered = /^鼠标键([5-9]|[1-9]\d+)$/.exec(value);
+    return numbered ? 'Mouse' + numbered[1] : value;
+  }
+
+  function checkMouseBindings(source, migrate = false) {
+    const seen = new Set(), duplicates = [];
+    for (const id of source.tabOrder) {
+      for (const item of source[id]) {
+        if (!item.keymap) continue;
+        if (migrate) item.keymap = migrateMouseBinding(item.keymap);
+        const { keymap } = item;
+        if (!MOUSE_ID.test(keymap)) continue;
+        if (seen.has(keymap)) duplicates.push(keymap);
+        seen.add(keymap);
+      }
+    }
+    return duplicates;
+  }
+
+  function warnMouseConflict() {
+    return notify('「' + bindingLabel(mouseConflicts[0]) + '」綁定了多個書籤，已暫停該按鍵。請更換或清空重複映射。', 'mouse-conflict');
+  }
+
+  function updateMouseConflicts(conflicts) {
+    mouseConflicts = conflicts;
+    if (conflicts.length) warnMouseConflict();
+    else clearNotice('mouse-conflict');
+  }
+
   function loadData(raw) {
     const previous = raw === null ? localStorage.getItem(PREVIOUS_DATA_KEY) : null;
     const source = raw ?? previous;
     const value = source === null ? readLegacy().data : JSON.parse(source);
-    if (value !== undefined) {
-      const { result, incomplete } = normalizeData(value, raw === null);
-      data = result;
-      if (incomplete) throw new Error('部分書籤、分割線或標籤清單無法完整讀取');
-    }
-    // Keep earlier versions untouched so their two-tab writers cannot erase custom tabs.
+    const normalized = value === undefined ? null : normalizeData(value, raw === null);
+    if (normalized) data = normalized.result;
+    // Keep the original identifiers in the snapshot until the next successful save.
     const snapshot = raw ?? JSON.stringify(data);
+    updateMouseConflicts(checkMouseBindings(data, true));
+    if (normalized?.incomplete) throw new Error('部分書籤、分割線或標籤清單無法完整讀取');
+    // Keep earlier versions untouched so their two-tab writers cannot erase custom tabs.
     if (raw === null) localStorage.setItem(DATA_KEY, snapshot);
     dataSnapshot = snapshot;
     clearNotice('data-read');
@@ -239,12 +276,16 @@
         return notify(action === 'delete' ? '其他分頁已修改書籤，未執行刪除。請關閉後重新選擇書籤。' :
           '其他分頁已修改書籤。輸入已保留，請關閉後重新開啟編輯。', 'data');
       }
+      // Allow one conflicting bookmark to be repaired at a time.
+      const remaining = mouseConflicts.length ? checkMouseBindings(next) : [];
+      if (mouseConflicts.length && remaining.length >= mouseConflicts.length) return warnMouseConflict();
       const raw = JSON.stringify(next);
       // ponytail: simultaneous edits are last-write-wins; transactional storage if collaborative editing is needed.
       localStorage.setItem(DATA_KEY, raw);
       const previousList = data[state.activeList];
       data = next;
       dataSnapshot = raw;
+      if (mouseConflicts.length) updateMouseConflicts(remaining);
       clearNotice('data');
       render(panel, previousList);
       return true;
@@ -849,7 +890,7 @@
       const address = urlInput.value.trim();
       if (!name || !address) return notify('請填寫名稱和網址。', 'input');
       if (!safeURL(address)) return notify('僅支援 HTTP(S)、相對網址或 # 遊戲路徑。', 'input');
-      return onConfirm(name, address, keymap.trim(), selectedColor());
+      return onConfirm(name, address, keymap, selectedColor());
     };
   }
 
@@ -896,9 +937,21 @@
   }
   function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
 
+  const MOUSE_ID = /^Mouse(0|[1-9]\d*)$/;
+  const MOUSE_LABELS = ['滑鼠左鍵', '滑鼠中鍵', '滑鼠右鍵'];
+  const KEY_LABELS = {
+    ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Escape: 'Esc', ' ': 'Space'
+  };
+  const NUMPAD_LABELS = {
+    NumpadAdd: 'Num+', NumpadSubtract: 'Num-', NumpadMultiply: 'Num*',
+    NumpadDivide: 'Num/', NumpadDecimal: 'Num.', NumpadEnter: 'NumEnter'
+  };
+
   function bindingLabel(value) {
-    // Keep legacy binding identifiers in storage; localize only their displayed labels.
-    return value.startsWith('鼠标') ? value.replace(/^鼠标/, '滑鼠').replace(/侧/g, '側').replace(/键/g, '鍵') : value;
+    const match = MOUSE_ID.exec(value);
+    if (!match) return value;
+    const button = Number(match[1]);
+    return MOUSE_LABELS[button] ?? (button <= 9 ? '滑鼠側鍵' + (button - 2) : '滑鼠鍵' + match[1]);
   }
 
   function describeBinding(e) {
@@ -907,48 +960,22 @@
     if (e.type === 'mousedown' || e.type === 'mouseup' || e.type === 'auxclick') return describeMouseButton(e.button);
     const key = e.key;
     const code = e.code || '';
-    const map = {
-      ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
-      Escape: 'Esc', ' ': 'Space'
-    };
-    if (!e.isComposing && e.keyCode !== 229 && map[key]) return map[key];
-    if (/^Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter)$/.test(code)) return describeNumpad(code);
+    const composing = e.isComposing || e.keyCode === 229;
+    if (!composing && Object.hasOwn(KEY_LABELS, key)) return KEY_LABELS[key];
+    if (Object.hasOwn(NUMPAD_LABELS, code)) return NUMPAD_LABELS[code];
+    if (/^Numpad\d$/.test(code)) return 'Num' + code.slice(6);
     if (/^Key[A-Z]$/.test(code)) return code.slice(3);
     if (/^Digit[0-9]$/.test(code)) return code.slice(5);
     if (/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
-    if (map[code]) return map[code];
+    if (Object.hasOwn(KEY_LABELS, code)) return KEY_LABELS[code];
     if (['Space', 'Enter', 'Tab', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown'].includes(code)) return code;
-    if (e.isComposing || e.keyCode === 229 || ['Dead', 'Process'].includes(key)) return '';
-    if (map[key]) return map[key];
-    if (/^F\d{1,2}$/.test(key)) return key;
+    if (composing || key === 'Dead' || key === 'Process') return '';
     if (key && key.length === 1) return key.toUpperCase();
     return key || code || '';
   }
 
   function describeMouseButton(button) {
-    if (button === 0) return '鼠标左键';
-    if (button === 1) return '鼠标中键';
-    if (button === 2) return '鼠标右键';
-    if (button === 3) return '鼠标侧键1';
-    if (button === 4) return '鼠标侧键2';
-    if (button === 5) return '鼠标侧键3';
-    if (button === 6) return '鼠标侧键4';
-    if (button === 7) return '鼠标侧键5';
-    if (button === 8) return '鼠标侧键6';
-    if (button === 9) return '鼠标侧键7';
-    return button >= 0 ? '鼠标键' + button : '';
-  }
-
-  function describeNumpad(code) {
-    const map = {
-      NumpadAdd: 'Num+',
-      NumpadSubtract: 'Num-',
-      NumpadMultiply: 'Num*',
-      NumpadDivide: 'Num/',
-      NumpadDecimal: 'Num.',
-      NumpadEnter: 'NumEnter'
-    };
-    return map[code] || ('Num' + code.replace('Numpad', ''));
+    return button >= 0 ? 'Mouse' + button : '';
   }
 
   function bindingTargetBlocked(target) {
@@ -957,7 +984,7 @@
   }
 
   function findBinding(text) {
-    if (!text) return null;
+    if (!text || mouseConflicts.includes(text)) return null;
     for (const listName of data.tabOrder) {
       const list = data[listName];
       for (const item of list) {
