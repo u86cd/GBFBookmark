@@ -393,11 +393,7 @@
   }
 
   /* ─── sorting ───────────────────────────────────── */
-  const SORT_HANDLE = '<span class="sort-handle" title="拖曳排序" aria-hidden="true">' +
-    '<svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">' +
-    '<circle cx="3" cy="3" r="1.5"/><circle cx="9" cy="3" r="1.5"/>' +
-    '<circle cx="3" cy="8" r="1.5"/><circle cx="9" cy="8" r="1.5"/>' +
-    '<circle cx="3" cy="13" r="1.5"/><circle cx="9" cy="13" r="1.5"/></svg></span>';
+  const SORT_HANDLE = '<span class="sort-handle" title="拖曳排序" aria-hidden="true"></span>';
   let sorting = null;
 
   function startSort(event, content, list) {
@@ -1384,6 +1380,10 @@
   #gbf-panel .item[data-shortcut]::before,#gbf-panel .km-tag{font-size:9px;}
 }
 :is(#gbf-panel[data-settings-open],#gbf-dialog-overlay) .sort-handle{display:grid;place-items:center;align-self:stretch;cursor:grab;color:#bbb;touch-action:none;}
+:is(#gbf-panel,#gbf-dialog-overlay) .sort-handle::before{
+  content:"";width:12px;height:16px;
+  background:radial-gradient(circle at 3px 3px,currentColor 1px,transparent 2px) 0 0/6px 5px;
+}
 :is(#gbf-panel,#gbf-dialog-overlay) .sort-handle:hover{color:#00bfff;}
 :is(#gbf-panel,#gbf-dialog-overlay) [data-sorting] *{cursor:grabbing!important;user-select:none;}
 :is(#gbf-panel,#gbf-dialog-overlay) .sorting{opacity:.45;}
