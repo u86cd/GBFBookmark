@@ -1,7 +1,13 @@
 // ==UserScript==
 // @name         GBFBookmark
 // @namespace    GBFBookmark
-// @version      7.1.12
+// @version      1.0.0
+// @description  A customizable bookmark panel for Granblue Fantasy.
+// @author       u86cd
+// @homepageURL  https://github.com/u86cd/GBFBookmark
+// @supportURL   https://github.com/u86cd/GBFBookmark/issues
+// @updateURL    https://raw.githubusercontent.com/u86cd/GBFBookmark/main/GBFBookmark.user.js
+// @downloadURL  https://raw.githubusercontent.com/u86cd/GBFBookmark/main/GBFBookmark.user.js
 // @match        *://steam.granbluefantasy.com/*
 // @match        *://gbf.game.mbga.jp/*
 // @match        *://game.granbluefantasy.jp/*

@@ -1,5 +1,41 @@
 # Changelog
 
+## v1.0.0 - Reborn
+### Added
+- Dynamic tab management with no fixed tab limit.
+- Drag-and-drop reordering for bookmarks, separators and tabs.
+- Custom bookmark background colors with presets and automatic text contrast.
+- Named nad unnamed bookmark separators.
+- Adjustable panel width (120 - 300px).
+- Confirmation dialogs for bookmark, separator and tab deletion.
+
+### Optimized
+- Refactored panel positioning, docking and resizing behavior.
+- Improved cross-tab synchronization for bookmarks and panel settings.
+- Improved scrolling behavior and restored scroll position when closing settings.
+- Redesigned dialog interactions.
+- Improved the visibility of shortcut status indicators.
+- Refined interface wording and icons.
+- Reduced redundant rendering and simplified internal implementation.
+- Improved storage validation and error handling.
+- Improved conflict detection to prevent accidental data overwrites across browser tabs.
+
+### Changed
+- Simplified the default bookmark layout for new installations.
+- Standardized mouse shortcut identifiers and display labels.
+
+### Breaking Changes
+- Reset the version number to v1.0.0 for the first independent release.
+- Introduced a new storage format for bookmarks and panel settings.
+- Removed support for legacy data migration.
+- Existing data from v7.x remains untouched.
+
+---
+
+# Legacy Changelog
+<details>
+<summary>View legacy releases (v7.x)</summary>
+
 ## v7.1.12
 - Add interface settings to hide the left and right game toolbars.
 - Add custom panel titles and switch default text to Traditional Chinese.
@@ -35,3 +71,4 @@
 ## v7.1.4
 - Added Bilibili matching for click testing.
 
+</details>
