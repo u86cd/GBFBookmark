@@ -47,14 +47,12 @@
       notice = document.createElement('div');
       notice.id = 'gbf-notice';
       notice.setAttribute('role', 'alert');
-      notice.style.cssText = 'position:fixed;top:8px;left:8px;max-width:420px;padding:10px;background:#522;color:white;z-index:10000001;font:13px sans-serif;';
       document.documentElement.appendChild(notice);
     }
     notice.dataset.scope = scope;
     const text = document.createElement('span'); text.textContent = message;
     const close = document.createElement('button');
     close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label', '關閉提示');
-    close.style.cssText = 'margin-left:8px;cursor:pointer;';
     close.onclick = () => {
       const focused = document.activeElement === close;
       notice.remove();
@@ -670,11 +668,7 @@
     menu.id = 'gbf-ctx';
     menu.innerHTML = tabId ? '<div class="ctx-item" id="ctx-rename">自定義標籤名</div>' : `<div class="ctx-item" id="ctx-edit">編輯</div>
                       <div class="ctx-item ctx-del" id="ctx-del">刪除</div>`;
-    menu.style.cssText = 'position:fixed;z-index:9999999;background:#2a2a2a;border:1px solid #555;' +
-      'border-radius:5px;padding:3px 0;min-width:100px;font-size:12px;color:#fff;' +
-      'box-shadow:0 4px 12px rgba(0,0,0,.4);';
     document.documentElement.appendChild(menu);
-    menu.style.left = '0px'; menu.style.top = '0px';
     let mx = e.clientX, my = e.clientY;
     const mr = menu.getBoundingClientRect();
     if (mx + mr.width  > innerWidth)  mx = innerWidth  - mr.width  - 4;
@@ -711,10 +705,10 @@
     const overlay = createDialog(separator ? '刪除分割線' : '刪除書籤', returnFocus);
     overlay.setAttribute('aria-describedby', 'gbf-delete-message');
     overlay.firstElementChild.insertAdjacentHTML('beforeend', `
-      <div id="gbf-delete-message" style="max-width:320px;overflow-wrap:anywhere">確定要刪除${esc(label)}嗎？<br>此操作無法復原。</div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-        <button type="button" id="gbf-d-cancel" data-dialog-close class="gbf-dialog-close" style="margin:0">取消</button>
-        <button type="button" id="gbf-d-delete" class="gbf-dialog-close" style="margin:0;background:#b32626;border-color:#b32626">刪除</button>
+      <div id="gbf-delete-message">確定要刪除${esc(label)}嗎？<br>此操作無法復原。</div>
+      <div class="gbf-delete-actions">
+        <button type="button" id="gbf-d-cancel" data-dialog-close class="gbf-dialog-close">取消</button>
+        <button type="button" id="gbf-d-delete" class="gbf-dialog-close">刪除</button>
       </div>`);
     const cancel = overlay.querySelector('#gbf-d-cancel');
     overlay.querySelector('#gbf-d-delete').onclick = () => {
@@ -791,9 +785,7 @@
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', title);
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:10000000;background:rgba(0,0,0,.5);' +
-      'display:flex;align-items:center;justify-content:center;';
-    overlay.innerHTML = `<div><div style="font-weight:bold;margin-bottom:12px;font-size:14px;">${esc(title)}</div></div>`;
+    overlay.innerHTML = `<div><div class="gbf-dialog-title">${esc(title)}</div></div>`;
     document.documentElement.appendChild(overlay);
     overlay.addEventListener('click', event => {
       if (event.target === overlay || event.target.closest('[data-dialog-close]')) removeDialog();
@@ -814,26 +806,22 @@
     const overlay = createDialog(title, returnFocus);
     const box = overlay.firstElementChild;
     box.insertAdjacentHTML('beforeend', `
-        <div style="margin-bottom:8px;">
-          <div style="margin-bottom:4px;color:#aaa;font-size:11px;">${esc(nameLabel)}</div>
-          <input id="gbf-d-name" type="text" aria-label="${esc(nameLabel)}" value="${esc(name)}"
-            style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
-            border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;">
+        <div class="gbf-name-field">
+          <div class="gbf-label">${esc(nameLabel)}</div>
+          <input id="gbf-d-name" type="text" aria-label="${esc(nameLabel)}" value="${esc(name)}" class="gbf-input">
         </div>`);
     const nameInput = box.querySelector('#gbf-d-name');
     if (emptyHint) {
       const hint = document.createElement('div');
       hint.textContent = emptyHint;
-      hint.style.cssText = 'margin-top:6px;color:#aaa;font-size:11px;';
+      hint.className = 'gbf-hint';
       nameInput.after(hint);
     }
     const submit = bookmark ? addBookmarkFields(overlay, nameInput, bookmark, onConfirm) : onConfirm;
     box.insertAdjacentHTML('beforeend', `
-        <div style="display:flex;gap:8px;justify-content:flex-end;">
-          <button id="gbf-d-cancel" data-dialog-close style="padding:5px 12px;border:1px solid #555;border-radius:4px;
-            background:#333;color:#fff;cursor:pointer;font-size:12px;">取消</button>
-          <button id="gbf-d-ok" style="padding:5px 12px;border:none;border-radius:4px;
-            background:#00bfff;color:#000;cursor:pointer;font-weight:bold;font-size:12px;">確定</button>
+        <div class="gbf-actions">
+          <button id="gbf-d-cancel" data-dialog-close>取消</button>
+          <button id="gbf-d-ok">確定</button>
         </div>`);
     box.querySelector('#gbf-d-ok').onclick = () => {
       if (submit(nameInput.value.trim())) removeDialog();
@@ -844,22 +832,18 @@
 
   function addBookmarkFields(overlay, nameInput, { url, keymap = '', backgroundColor = '' }, onConfirm) {
     overlay.firstElementChild.insertAdjacentHTML('beforeend', `
-        <div style="margin-bottom:12px;">
-          <div style="margin-bottom:4px;color:#aaa;font-size:11px;">網址</div>
-          <input id="gbf-d-url" aria-label="網址" type="text" value="${esc(url)}"
-            style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
-            border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;">
-          <div id="gbf-d-fill" style="margin-top:4px;font-size:11px;color:#00bfff;cursor:pointer;">
+        <div class="gbf-field">
+          <div class="gbf-label">網址</div>
+          <input id="gbf-d-url" aria-label="網址" type="text" value="${esc(url)}" class="gbf-input">
+          <div id="gbf-d-fill" class="gbf-field-action">
             讀取目前頁面
           </div>
         </div>
-        <div style="margin-bottom:12px;">
-          <div id="gbf-keymap-status" style="margin-bottom:4px;color:#aaa;font-size:11px;">${keymapStatus()}</div>
+        <div class="gbf-field">
+          <div id="gbf-keymap-status" class="gbf-label">${keymapStatus()}</div>
           <input id="gbf-d-key" aria-label="按鍵映射" type="text" value="${esc(bindingLabel(keymap))}" readonly
-            placeholder="點擊後按鍵"
-            style="width:74px;height:30px;box-sizing:border-box;padding:5px 7px;border:1px solid #555;
-            border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;cursor:pointer;text-align:center;">
-          <div id="gbf-d-key-clear" style="margin-top:4px;font-size:11px;color:#aaa;cursor:pointer;">
+            placeholder="點擊後按鍵" class="gbf-input">
+          <div id="gbf-d-key-clear" class="gbf-field-action">
             清空映射
           </div>
         </div>`);
@@ -878,13 +862,13 @@
     keyInput.onclick = () => {
       awaitingKey = true;
       keyInput.value = '等待輸入...';
-      keyInput.style.color = '#00bfff';
+      keyInput.toggleAttribute('data-recording', true);
       keyInput.focus();
     };
     clearKey.onclick = () => {
       keymap = '';
       keyInput.value = '';
-      keyInput.style.color = '#fff';
+      keyInput.toggleAttribute('data-recording', false);
       awaitingKey = false;
     };
     const capture = e => {
@@ -896,7 +880,7 @@
       capturedMouse = e.type === 'mousedown' && e.button === 0;
       keymap = text;
       keyInput.value = bindingLabel(text);
-      keyInput.style.color = '#fff';
+      keyInput.toggleAttribute('data-recording', false);
       awaitingKey = false;
     };
     overlay.addEventListener('keydown', capture, true);
@@ -1463,6 +1447,9 @@
 :is(#gbf-panel,#gbf-dialog-overlay) [data-insert=before]::after{top:0;}
 :is(#gbf-panel,#gbf-dialog-overlay) [data-insert=after]::after{bottom:0;}
 #gbf-sort-preview{position:fixed;left:0;top:0;z-index:10000001;pointer-events:none;box-sizing:border-box;padding:6px;background:#374956;color:white;border:1px solid #00bfff;border-radius:4px;font:12px Arial,sans-serif;text-align:center;overflow-wrap:anywhere;}
+#gbf-notice{position:fixed;top:8px;left:8px;max-width:420px;padding:10px;background:#522;color:white;z-index:10000001;font:13px sans-serif;}
+#gbf-notice button{margin-left:8px;cursor:pointer;}
+#gbf-ctx{position:fixed;left:0;top:0;z-index:9999999;background:#2a2a2a;border:1px solid #555;border-radius:5px;padding:3px 0;min-width:100px;font-size:12px;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.4);}
 #gbf-ctx .ctx-item{padding:6px 14px;cursor:pointer;}
 #gbf-ctx .ctx-item:hover{background:#444;}
 #gbf-ctx .ctx-del{color:#f88;}
@@ -1476,6 +1463,23 @@
 #gbf-panel.idle-right{border-radius:5px 0 0 5px;background:linear-gradient(270deg,#00bfffe6,#00bfff80);box-shadow:-3px 0 10px #00bfff66;}
 #gbf-panel.idle-top{border-radius:0 0 5px 5px;background:linear-gradient(180deg,#00bfffe6,#00bfff80);box-shadow:0 3px 10px #00bfff66;}
 #gbf-panel.idle-bottom{border-radius:5px 5px 0 0;background:linear-gradient(0deg,#00bfffe6,#00bfff80);box-shadow:0 -3px 10px #00bfff66;}
+#gbf-dialog-overlay{position:fixed;inset:0;z-index:10000000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;}
+#gbf-dialog-overlay .gbf-dialog-title{font-weight:bold;margin-bottom:12px;font-size:14px;}
+#gbf-dialog-overlay .gbf-field{margin-bottom:12px;}
+#gbf-dialog-overlay .gbf-name-field{margin-bottom:8px;}
+#gbf-dialog-overlay .gbf-label{margin-bottom:4px;color:#aaa;font-size:11px;}
+#gbf-dialog-overlay .gbf-hint{margin-top:6px;color:#aaa;font-size:11px;}
+#gbf-dialog-overlay .gbf-input{width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #555;border-radius:4px;background:#1a1a1a;color:#fff;font-size:12px;}
+#gbf-dialog-overlay #gbf-d-key{width:74px;height:30px;cursor:pointer;text-align:center;}
+#gbf-dialog-overlay .gbf-field-action{margin-top:4px;font-size:11px;cursor:pointer;}
+#gbf-dialog-overlay #gbf-d-fill,#gbf-dialog-overlay #gbf-d-key[data-recording]{color:#00bfff;}
+#gbf-dialog-overlay #gbf-d-key-clear{color:#aaa;}
+#gbf-dialog-overlay #gbf-delete-message{max-width:320px;overflow-wrap:anywhere;}
+#gbf-dialog-overlay .gbf-delete-actions{margin-top:14px;}
+#gbf-dialog-overlay .gbf-actions button{padding:5px 12px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font-size:12px;}
+#gbf-dialog-overlay .gbf-actions #gbf-d-ok{border:none;background:#00bfff;color:#000;font-weight:bold;}
+#gbf-dialog-overlay .gbf-delete-actions .gbf-dialog-close{margin:0;}
+#gbf-dialog-overlay #gbf-d-delete{background:#b32626;border-color:#b32626;}
 #gbf-dialog-overlay>div{background:#2a2a2a;border:1px solid #555;border-radius:8px;padding:16px;min-width:min(260px,95vw);color:#fff;font:13px Arial,sans-serif;box-shadow:0 8px 24px #0008;max-height:90vh;overflow:auto;box-sizing:border-box;max-width:95vw;}
 #gbf-dialog-overlay .gbf-switch-row{display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:36px;cursor:pointer;}
 #gbf-dialog-overlay .gbf-switch{position:relative;display:inline-block;flex:none;width:38px;height:22px;}
@@ -1500,7 +1504,7 @@
 #gbf-dialog-overlay .tab-list>div{display:grid;grid-template-columns:24px 1fr auto auto;gap:6px;align-items:center;position:relative;padding:6px 4px;background:#393939;border-bottom:2px solid #2a2a2a;}
 #gbf-dialog-overlay .tab-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 #gbf-dialog-overlay .tab-warning{overflow-wrap:anywhere;line-height:1.6;}
-#gbf-dialog-overlay .tab-actions{display:flex;justify-content:flex-end;gap:8px;}
+#gbf-dialog-overlay :is(.tab-actions,.gbf-actions,.gbf-delete-actions){display:flex;justify-content:flex-end;gap:8px;}
 #gbf-dialog-overlay #gbf-tab-add{margin-right:auto;color:#8f8;}
 #gbf-dialog-overlay .gbf-tab-manager :is(button,input){font:inherit;color:white;padding:5px 9px;border:1px solid #555;border-radius:4px;background:#333;}
 #gbf-dialog-overlay .gbf-tab-manager input{background:#1a1a1a;min-width:0;}
