@@ -1,5 +1,5 @@
 # GBFBookmark
-A customizable bookmark panel for Granblue Fantasy.
+A customizable bookmark panel for Granblue Fantasy.  
 *Reborn because I was so freaking bored during the GBF maintenance*
 > [!WARNING]
 > Starting with v1.0.0, GBFBookmark uses a new data format.
