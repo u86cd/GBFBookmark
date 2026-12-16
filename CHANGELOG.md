@@ -5,7 +5,7 @@
 - Dynamic tab management with no fixed tab limit.
 - Drag-and-drop reordering for bookmarks, separators and tabs.
 - Custom bookmark background colors with presets and automatic text contrast.
-- Named nad unnamed bookmark separators.
+- Named and unnamed bookmark separators.
 - Adjustable panel width (120 - 300px).
 - Confirmation dialogs for bookmark, separator and tab deletion.
 
