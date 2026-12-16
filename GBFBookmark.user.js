@@ -1473,7 +1473,7 @@
 #gbf-dialog-overlay #gbf-d-key{width:74px;height:30px;cursor:pointer;text-align:center;}
 #gbf-dialog-overlay .gbf-field-action{margin-top:4px;font-size:11px;cursor:pointer;}
 #gbf-dialog-overlay #gbf-d-fill,#gbf-dialog-overlay #gbf-d-key[data-recording]{color:#00bfff;}
-#gbf-dialog-overlay #gbf-d-key-clear{color:#aaa;}
+#gbf-dialog-overlay #gbf-d-key-clear{color:#ff6b6b;}
 #gbf-dialog-overlay #gbf-delete-message{max-width:320px;overflow-wrap:anywhere;}
 #gbf-dialog-overlay .gbf-delete-actions{margin-top:14px;}
 #gbf-dialog-overlay .gbf-actions button{padding:5px 12px;border:1px solid #555;border-radius:4px;background:#333;color:#fff;cursor:pointer;font-size:12px;}
